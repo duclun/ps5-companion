@@ -519,12 +519,33 @@ fn load_releases(
 
     let raw: Vec<RawReleaseSource> = serde_json::from_slice(&bytes)
         .map_err(|error| CompanionError::Source(format!("parse release metadata JSON: {error}")))?;
+    // One unusable record must not kill the whole title: link-vault entries
+    // carry `#Host` fragments that the URL validator rejects, and the other
+    // records for the title are still valid candidates. Fragment failures
+    // skip just that record (reported on stderr, never reaching the
+    // downloader); every other validation failure still fails the load.
     let mut ids = HashSet::with_capacity(raw.len());
-    let sources = raw
-        .into_iter()
-        .map(|source| normalize_release(source, &mut ids, title_id))
-        .collect::<Result<Vec<_>>>()?;
+    let mut sources = Vec::with_capacity(raw.len());
+    for source in raw {
+        let id = source.id.clone();
+        match normalize_release(source, &mut ids, title_id) {
+            Ok(normalized) => sources.push(normalized),
+            Err(error) if is_fragment_only_error(&error) => {
+                eprintln!("warning: skipping release {id} for {title_id}: {error}");
+            }
+            Err(error) => return Err(error),
+        }
+    }
     Ok((sources, origin))
+}
+
+/// Fragment-bearing URLs (link-vault `#Host` routing markers) are the one
+/// validation failure that skips a single record instead of failing the
+/// title: the fragment is never sent to the server, so the record is
+/// unusable as a direct source, but the other records for the title are
+/// unaffected. Every other validation failure still fails the whole load.
+fn is_fragment_only_error(error: &CompanionError) -> bool {
+    matches!(error, CompanionError::Source(message) if message.contains("may not contain a URL fragment"))
 }
 
 fn normalize_release(

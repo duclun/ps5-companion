@@ -44,7 +44,7 @@ Choose a release-source ID from `sources` and write a plan to a new path:
 ps5-companion plan-source PPSA08102 --release release-01 --out plans/outer-wilds.json
 ```
 
-The command validates the title and release against the catalog, records the selected source and catalog provenance, and creates the output with immutable create-new semantics. If the destination already exists, choose another path. The plan is an input for a future resolver and transport workflow; it does not download files.
+The command validates the title and release against the catalog, records the selected source and catalog provenance, and creates the output with immutable create-new semantics. If the destination already exists, choose another path. The plan describes one selected source; the `download` command implements the resolver and transport workflow for catalog titles, and it does not download files by itself.
 
 Source plan schema 2 keeps `title_id` as the catalog listing ID and adds `artifact_title_id` for the actual release edition. Each release also exposes `title_id`, region and platform. A missing release title ID falls back to its listing ID; an invalid ID or cross-platform mapping is rejected. Selecting a release ID explicitly can select another region's artifact without changing which catalog file supplied it.
 
