@@ -378,9 +378,10 @@ def build(overdrive, cache=CACHE, *, use_delta=True):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['refresh', 'build'])
-    parser.add_argument('store', nargs='?', choices=['blackbox', 'orbit', 'overdrive', 'all'], default='all')
+    parser.add_argument('store', nargs='?', choices=['blackbox', 'orbit', 'overdrive', 'blackbox-delta', 'all'], default='all')
     parser.add_argument('--cache', type=Path, default=CACHE)
     parser.add_argument('--overdrive', type=Path, default=ROOT / 'repos/overdrive/app/data')
+    parser.add_argument('--blackbox-data', type=Path, default=ROOT / 'repos/blackbox/native/data')
     parser.add_argument('--ref', default='main')
     parser.add_argument('--orbit-key-header', type=Path)
     args = parser.parse_args(argv)
@@ -388,11 +389,16 @@ def main(argv=None):
         if args.command == 'build': print(build(args.overdrive, args.cache))
         else:
             failed = False
+            # 'all' deliberately excludes blackbox-delta: it needs a local
+            # BlackBox checkout (--blackbox-data) the other stores do not.
             for store in [*REPOS, 'overdrive'] if args.store == 'all' else [args.store]:
                 try:
                     if store == 'overdrive':
                         from ps5_catalog_delta import refresh as refresh_delta
                         result = refresh_delta(args.overdrive, args.cache)
+                    elif store == 'blackbox-delta':
+                        from ps5_blackbox_delta import refresh as refresh_blackbox_delta
+                        result = refresh_blackbox_delta(args.blackbox_data, args.cache)
                     else:
                         result = refresh(store, args.cache, args.ref, args.orbit_key_header)
                     print(json.dumps(result))
