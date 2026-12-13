@@ -231,20 +231,38 @@ def load_snapshot(store, cache):
 
 
 def js_array(data, name):
-    """Parse only the bounded JSON array; never evaluate JavaScript."""
-    match = re.search(r'\bvar\s+' + re.escape(name) + r'\s*=\s*\[', data)
+    """Parse only the bounded JSON array; never evaluate JavaScript.
+
+    Declarations may be `var`, `const`, `let` or `export const` (BlackBox's
+    generated catalog.js uses the latter; older snapshots use `var`).
+    A bare identifier in value position (BlackBox's bundled-asset binding,
+    e.g. `"logo": gtaViLogo`) can never be represented in JSON; it is read
+    as null so the entry survives parsing instead of failing the catalog.
+    The bundled entry itself is never carried by a delta, so nothing that
+    travels loses information this way.
+    """
+    match = re.search(r'\b(?:export\s+)?(?:var|const|let)\s+' + re.escape(name) + r'\s*=\s*\[', data)
     if not match:
         if name == 'twins':
             return []
         raise TransferError('Overdrive games array missing')
     i = match.end() - 1
-    output, depth, inside = [], 0, False
+    output, depth, inside, significant = [], 0, False, ''
     while i < len(data):
         char = data[i]
         if inside and char == '\\':
             if data[i:i+2] == '\\x' and re.fullmatch('[0-9a-fA-F]{2}', data[i+2:i+4]):
                 output.append('\\u00' + data[i+2:i+4]); i += 4; continue
             output.append(data[i:i+2]); i += 2; continue
+        if not inside and (char.isalpha() or char in '_$'):
+            end = i + 1
+            while end < len(data) and (data[end].isalnum() or data[end] in '_$'): end += 1
+            token = data[i:end]
+            if token in ('true', 'false', 'null') or significant not in (':', '[', ','):
+                output.append(token)
+            else:
+                output.append('null')
+            significant = token[-1]; i = end; continue
         if char == '"': inside = not inside
         if not inside:
             if char == '[': depth += 1
@@ -253,7 +271,9 @@ def js_array(data, name):
                 ahead = i + 1
                 while ahead < len(data) and data[ahead].isspace(): ahead += 1
                 if ahead < len(data) and data[ahead] in ']}': i += 1; continue
-        output.append(char); i += 1
+        output.append(char)
+        if not char.isspace(): significant = char
+        i += 1
         if depth == 0 and not inside: return json.loads(''.join(output))
     raise TransferError('unclosed Overdrive catalog array')
 

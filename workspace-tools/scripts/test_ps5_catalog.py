@@ -145,5 +145,15 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(catalog.js_array(source,'twins'),[])
         with self.assertRaises(TransferError):catalog.js_array('var games = [','games')
 
+    def test_js_parser_accepts_export_const_and_bundled_asset_bindings(self):
+        # BlackBox's generated catalog.js declares blocks with export const,
+        # and a bundled entry may name an imported asset instead of a URL.
+        source='import logo from \'../assets/logo.png\';\nexport const games = [{"id":"PPSA00001","art":{"logo": logoBinding, "hero": null}, "size": 1e5}];\nexport const twins = [];'
+        rows=catalog.js_array(source,'games')
+        self.assertEqual(rows[0]['art'],{'logo':None,'hero':None})
+        self.assertEqual(rows[0]['size'],100000.0)
+        self.assertEqual(catalog.js_array(source,'twins'),[])
+        with self.assertRaises(json.JSONDecodeError):catalog.js_array('export const games = [{unquoted: 1}];','games')
+
 
 if __name__ == '__main__': unittest.main()
