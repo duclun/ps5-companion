@@ -1865,6 +1865,14 @@ mod tests {
 
     fn direct_release(url: &str, label: &str, size: Option<u64>) -> ReleaseSource {
         ReleaseSource {
+            title_id: "PPSA00000".to_owned(),
+            region: None,
+            platform: None,
+            catalog_provenance: None,
+            catalog_origins: Vec::new(),
+            required_firmware: None,
+            max_firmware: None,
+            content_format: None,
             id: "test".to_owned(),
             provider: "test".to_owned(),
             format: "binary".to_owned(),
@@ -2655,6 +2663,14 @@ http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
         let config = DownloadConfig::default();
         let client = http_client(&config);
         let release = ReleaseSource {
+            title_id: "PPSA00000".to_owned(),
+            region: None,
+            platform: None,
+            catalog_provenance: None,
+            catalog_origins: Vec::new(),
+            required_firmware: None,
+            max_firmware: None,
+            content_format: None,
             id: "test".to_owned(),
             provider: "FileKeeper".to_owned(),
             format: String::new(),
@@ -3081,6 +3097,14 @@ http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
     #[test]
     fn browser_source_returns_handoff() {
         let release = ReleaseSource {
+            title_id: "PPSA00000".to_owned(),
+            region: None,
+            platform: None,
+            catalog_provenance: None,
+            catalog_origins: Vec::new(),
+            required_firmware: None,
+            max_firmware: None,
+            content_format: None,
             id: "test".to_owned(),
             provider: "datanodes".to_owned(),
             format: String::new(),

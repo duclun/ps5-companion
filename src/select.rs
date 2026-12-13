@@ -903,6 +903,14 @@ mod tests {
 
     fn release(provider: &str, label: &str, url: &str) -> ReleaseSource {
         ReleaseSource {
+            title_id: "PPSA00000".to_owned(),
+            region: None,
+            platform: None,
+            catalog_provenance: None,
+            catalog_origins: Vec::new(),
+            required_firmware: None,
+            max_firmware: None,
+            content_format: None,
             id: "test".to_owned(),
             provider: provider.to_owned(),
             format: "binary".to_owned(),
