@@ -98,7 +98,10 @@ pub struct ReleaseSource {
     pub label: Option<String>,
     #[serde(alias = "requiresBrowser")]
     pub requires_browser: bool,
-    #[serde(alias = "archivePassword")]
+    /// Never serialized: a source plan (or CLI display) must not persist an
+    /// archive password to disk. It remains available in memory for callers
+    /// that need it during a live download/extract flow.
+    #[serde(default, alias = "archivePassword", skip_serializing)]
     pub archive_password: Option<String>,
     pub health: Option<String>,
     #[serde(alias = "unavailableReason")]
