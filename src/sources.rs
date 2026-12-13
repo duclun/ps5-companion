@@ -632,13 +632,7 @@ fn title_platform(title_id: &str) -> Result<&'static str> {
 }
 
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        if value.trim().is_empty() {
-            None
-        } else {
-            Some(value)
-        }
-    })
+    value.filter(|value| !value.trim().is_empty())
 }
 
 fn normalize_url(value: Option<String>, field: &str) -> Result<Option<String>> {
