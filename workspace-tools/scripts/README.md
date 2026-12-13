@@ -387,6 +387,43 @@ entity/digest guards. Existing written offsets resume only when those checks per
 No automatic URL refresh, source switch, partial deletion, overwrite or upload
 resubmission is added. Previous store pointers survive unchanged refresh runs.
 
+## BlackBox delta updates
+
+Command: `ps5-catalog refresh blackbox-delta` (the PowerShell wrapper accepts
+the same store name). It is deliberately not part of `refresh all`: it needs a
+local BlackBox checkout the other stores do not. Point `--blackbox-data` at the
+checkout's `native/data` directory (default `repos/blackbox/native/data` under
+the workspace root); the Python command accepts the same flag. The checkout is
+never modified.
+
+BlackBox is the live delta source: Overdrive's feed is frozen at v1.0.10
+(Oct 26, 2026) and Orbit is archived/frozen (catalogue revision 107,
+Nov 23, 2026), while BlackBox syncs from Overdrive and republishes format-1
+deltas on its `catalog` branch against a base commit of its own `main`.
+
+Unlike Overdrive's feed, a BlackBox update carries no app version, so there is
+no release-tag or version-declaration anchor. Refresh instead resolves the
+feed head to an immutable commit, fetches the delta base commit's Git tree,
+and requires every local base file's blob SHA to equal the tree's entry for
+`native/data/` (only the exact LF/CRLF checkout conversion is tolerated, as
+with Overdrive). The filtered inventory covers `catalog.js`,
+`releases/<ID>.json` and `pages/<ID>.json`; other `native/data` root files
+(`formats.js` and friends) are not delta data and are ignored. The delta is
+materialized with the same code as the Overdrive reader, staged CLI search
+checks pass (`Resident Evil`, `PRAGMATA`), and the result is published as an
+immutable snapshot under `cache/storefronts/blackbox-delta/` with a hashed
+pointer - a separate directory from the storefront adapter's
+`cache/storefronts/blackbox/`, whose pointer format it must never overwrite.
+`ps5_blackbox_delta.select()` returns the snapshot data directory and fails
+visibly if the checkout or the snapshot changed since publication. Failed
+refreshes retain the last usable snapshot.
+
+One normalization: a BlackBox record may bundle several files into one record
+by joining their URLs with CRLF (a full game plus an optional fix). The shared
+release model is single-URL and splitting would misrepresent one multi-file
+source as alternative sources, so such records are excluded from the snapshot
+and counted as `dropped_records` in the refresh result.
+
 
 ## Owner-aware download locks
 

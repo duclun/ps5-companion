@@ -67,3 +67,5 @@ Catalog existence is a statement about metadata availability. It does not establ
 Package sources are opt-in through the deployed `ps5-search -PackageOnly` / `ps5-download -PackageOnly` branch. It downloads and locally inspects one explicitly selected base package; it never uploads or installs. See [PKG-INSTALL.md](PKG-INSTALL.md) for scope, source evidence and remaining steps.
 
 Overdrive feed updates are available through `ps5-catalog refresh overdrive` (or `refresh all`). They are published into cache only after release/base, full metadata, and existing CLI search checks pass. The checkout remains unchanged. Offline search pins a verified delta snapshot when present; later base/cache mutation stops visibly.
+
+BlackBox delta updates are available through `ps5-catalog refresh blackbox-delta` against a local BlackBox checkout's `native/data` directory. BlackBox updates carry no app version, so they verify against the delta base commit's Git tree instead of a release tag, and publish under `cache/storefronts/blackbox-delta/`. See the BlackBox delta section of [workspace-tools/scripts/README.md](../workspace-tools/scripts/README.md).
