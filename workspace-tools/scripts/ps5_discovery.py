@@ -253,6 +253,20 @@ def _link_freshness(claims):
     return max((c.get('last_at', '') for c in claims), default='')
 
 
+def _evidence_size(payload):
+    """Byte length of `payload` as _atomic_json will actually persist
+    it: indented JSON, ensure_ascii=False, UTF-8, a trailing newline,
+    and text-mode newline translation on platforms whose linesep is
+    not '\\n'. The byte cap is enforced against THIS size - a compact
+    dumps() would undercount by the indentation and escaping delta
+    and could persist a file above the cap."""
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + '\n'
+    size = len(text.encode('utf-8'))
+    if os.linesep != '\n':
+        size += text.count('\n') * (len(os.linesep.encode('utf-8')) - 1)
+    return size
+
+
 def _trim_evidence(stored):
     """Enforce the evidence bounds across ALL dimensions: total link
     identities (counted nested, not per record group), claims per
@@ -283,14 +297,14 @@ def _trim_evidence(stored):
     evict = max(0, total_links - MAX_EVIDENCE_LINKS)
 
     def retained_size(count):
-        """Serialized size after evicting the `count` oldest links."""
+        """Persisted byte size after evicting the `count` oldest links."""
         gone = {(rid, link_id) for _fresh, _idx, rid, link_id in ordered[:count]}
         retained = {
             rid: {link_id: claims for link_id, claims in group.items()
                   if (rid, link_id) not in gone}
             for rid, group in stored.items()}
         retained = {rid: group for rid, group in retained.items() if group}
-        return len(json.dumps(retained))
+        return _evidence_size(retained)
 
     if evict < total_links and retained_size(evict) > MAX_EVIDENCE_BYTES:
         # retained_size is non-increasing in the eviction count, and
