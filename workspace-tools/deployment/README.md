@@ -1,0 +1,88 @@
+# Phase 2A deployment handoff (issue #9)
+
+Status: **Linux-tested handoff, awaiting Windows execution.** The
+contributor environment is Linux and cannot access the Windows laptop's
+deployed workspace. Nothing here claims the laptop is deployed or that
+Windows checks passed; the commands below were run against a simulated
+Phase 1 deployment tree on Linux and must be re-run on the laptop,
+where their output becomes the deployment report.
+
+Baseline: Phase 1 deployed (PR #6 head `fc23407`). Target content:
+Phase 2A implementation head `b542d65`, merged as `bca4dc8` (PR #8).
+
+## Managed files (the complete deployment delta)
+
+| File | Action | Phase 1 SHA-256 (prefix) | Phase 2A SHA-256 (prefix) |
+|---|---|---|---|
+| `scripts/ps5_local_catalog.py` | replace | `b638a373b2c85398` | `84b7ca6b27ece736` |
+| `scripts/README.md` | replace | `a5e40d63c271f426` | `02d457905610ac82` |
+| `scripts/ps5_discovery.py` | add | - | `de8a9edf629ad448` |
+| `scripts/test_ps5_discovery.py` | add | - | `796826ea2d28a2d4` |
+
+`snapshot-sha256.json` is updated for these four entries only; every
+other manifest entry is preserved. Nothing else is read or written -
+in particular the deployed `scripts/ps5_catalog.py` (adapter v5),
+downloader safeguards and all other dirty/local files are outside the
+managed set, and the tool refuses rather than overwrite a managed file
+whose hash matches neither the Phase 1 nor the Phase 2A content (that
+is how unexpected local edits surface).
+
+## Procedure (Windows laptop)
+
+```powershell
+cd <repo>\workspace-tools
+python deployment\deploy_phase2a.py preflight --target <deployed workspace-tools>
+python deployment\deploy_phase2a.py deploy    --target <deployed workspace-tools> --dry-run
+python deployment\deploy_phase2a.py deploy    --target <deployed workspace-tools>
+python deployment\validate_phase2a.py --tools <deployed workspace-tools> --cli <path>\ps5-companion.exe
+cd <deployed workspace-tools>
+python -m unittest discover -s scripts -p "test_*.py"
+```
+
+Deploy creates `.phase2a-backup-<timestamp>\` inside the target tree
+with copies of every replaced file, the prior manifest, and
+`mapping.json` (pre/post SHA-256 per managed file + provenance).
+Rollback:
+
+```powershell
+python deployment\deploy_phase2a.py rollback --target <deployed workspace-tools> --backup <deployed workspace-tools>\.phase2a-backup-<timestamp>
+```
+
+## Linux simulation evidence (this contributor, 2026-12-14)
+
+Simulated target: a Phase 1 tree (files at `fc23407`) in a temp dir.
+
+- Preflight: all four files reported (`phase1 -> phase2a` / `absent ->
+  phase2a`), verdict OK.
+- Refusal case: appending one line to the sim's `ps5_local_catalog.py`
+  made preflight fail with "unexpected local change ... refusing to
+  overwrite" and exit code 2.
+- Deploy: completed; post-deploy hashes match the table; the unmanaged
+  `scripts/ps5_catalog.py` hash was verified unchanged before/after.
+- Validation (`validate_phase2a.py`, isolated temp state, real release
+  CLI): **7/7 PASS** - incomplete-on-failure, resume without
+  duplication, temporary publication, enrichment candidate + override
+  precedence, tampered-snapshot refusal, rollback, Rust CLI
+  search/sources.
+- Rollback: restored both replaced files and the manifest, removed
+  both added files; a follow-up preflight again reports the Phase 1
+  state.
+- Full suites on the source checkout: Python 188 OK / 11 skipped
+  (platform-dependent), cargo 118 passed.
+
+## Remaining Windows steps (owner/laptop)
+
+1. Run the procedure above against the real deployed tree; if
+   preflight refuses, stop and reconcile the unexpected file by hand -
+   do not force.
+2. Run the full Python suite on Windows and record actual results
+   (expect the hard-link and symlink environment skips/errors the
+   reviewers already documented; report them as-is).
+3. Confirm the release CLI used for validation is the deployed one.
+4. File the output as the deployment report next to
+   `reports/catalogs/2026-12-14-phase1-deployment.md`.
+
+Boundary: deployment does **not** connect independent local-catalog
+records to the existing merged storefront selection, changes no live
+catalog pointers, and activates no source. Any such integration is a
+separate, later decision.
