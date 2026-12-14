@@ -38,3 +38,19 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-targets
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      # The catalog suites include integration tests that run the real CLI
+      # against exported snapshots; they skip cleanly when it is absent,
+      # so build it first to keep that coverage live in CI.
+      - run: cargo build --release --locked
+      - name: Python workspace-tools suites
+        working-directory: workspace-tools
+        run: python -m unittest discover -s scripts -p "test_*.py"
