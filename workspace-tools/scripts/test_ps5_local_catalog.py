@@ -1,0 +1,283 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import ps5_catalog as catalog
+import ps5_local_catalog as local
+from pragmata_transfer import TransferError
+
+CLI = Path(__file__).resolve().parents[2] / 'target/release/ps5-companion'
+
+
+def source(**values):
+    row = {'provider': 'Archive.org', 'url': 'https://example.test/game.zip', 'format': 'zip',
+           'artifact_format': 'Game folder', 'filename': 'game.zip', 'version': '1.0',
+           'advertised_size': 100, 'sha256': 'a' * 64}
+    row.update(values)
+    return row
+
+
+def record(**values):
+    row = {'title_id': 'PPSA00001', 'title': 'Synthetic Game', 'region': 'EUR', 'sources': [source()]}
+    row.update(values)
+    return row
+
+
+def fixture(records, source_id='manual', **extra):
+    document = {'schema_version': 1, 'source_id': source_id, 'records': records}
+    document.update(extra)
+    return document
+
+
+class LocalCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'local-catalog'
+        self.counter = 0
+
+    def write_import(self, document):
+        self.counter += 1
+        path = Path(self.temp.name) / f'import-{self.counter}.json'
+        path.write_text(json.dumps(document) if not isinstance(document, str) else document)
+        return path
+
+    def import_and_publish(self, document):
+        result = local.import_file(self.root, self.write_import(document))
+        store = local.load_candidates(self.root)
+        for candidate in store['candidates']:
+            if candidate['status'] == 'pending':
+                local.decide(self.root, candidate['candidate_id'], 'approved')
+        return result, local.publish(self.root)
+
+    def published_entries(self):
+        return local.load_published(self.root)['entries']
+
+    # ---------------------------------------------------------- registry
+
+    def test_registry_defaults_validation_and_enable_disable(self):
+        registry = local.load_registry(self.root)
+        self.assertEqual({s['id'] for s in registry['sources']}, {'manual', 'listing-fixture'})
+        for bad in [{'schema_version': 2, 'sources': registry['sources']},
+                    {'schema_version': 1, 'sources': registry['sources'] + registry['sources']},
+                    {'schema_version': 1, 'sources': [dict(registry['sources'][0], adapter='crawler')]},
+                    {'schema_version': 1, 'sources': [dict(registry['sources'][0], policy={'max_bytes': 10 ** 12})]}]:
+            with self.assertRaises(TransferError):
+                local.validate_registry(bad)
+        local.set_source_enabled(self.root, 'manual', False)
+        with self.assertRaisesRegex(TransferError, 'disabled'):
+            local.import_file(self.root, self.write_import(fixture([record()])))
+        local.set_source_enabled(self.root, 'manual', True)
+        self.assertEqual(local.import_file(self.root, self.write_import(fixture([record()])))['created'].__len__(), 1)
+
+    # ------------------------------------------------------------ import
+
+    def test_unseen_fixture_import_publishes_without_any_upstream(self):
+        result, published = self.import_and_publish(fixture([record()]))
+        self.assertEqual(len(result['created']), 1)
+        snapshot = Path(published['directory'])
+        games = catalog.js_array((snapshot / 'catalog.js').read_text(), 'games')
+        self.assertEqual([g['id'] for g in games], ['PPSA00001'])
+        rows = json.loads((snapshot / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(rows[0]['catalogProvenance']['source'], 'manual')
+        self.assertEqual(rows[0]['sizeBytes'], 100)
+
+    def test_reimport_is_idempotent_before_and_after_publish(self):
+        path = self.write_import(fixture([record()]))
+        first = local.import_file(self.root, path)
+        second = local.import_file(self.root, path)
+        self.assertEqual(len(first['created']), 1)
+        self.assertEqual(second['created'], [])
+        self.assertEqual(second['unchanged'], 1)
+        self.assertEqual(len(local.load_candidates(self.root)['candidates']), 1)
+        local.decide(self.root, first['created'][0], 'approved')
+        local.publish(self.root)
+        third = local.import_file(self.root, path)
+        self.assertEqual(third['created'], [])
+        self.assertEqual(third['unchanged'], 1)
+
+    def test_partial_import_quarantines_bad_records_and_keeps_last_good(self):
+        _, published = self.import_and_publish(fixture([record()]))
+        pointer = (self.root / 'current.json').read_bytes()
+        mixed = fixture([record(title='Second Game', title_id='PPSA00002'),
+                         record(title_id='PPSA00003', sources=[source(filename='../escape.zip')]),
+                         record(title_id='not-an-id')])
+        result = local.import_file(self.root, self.write_import(mixed))
+        self.assertEqual(len(result['created']), 1)
+        self.assertEqual(len(result['rejected']), 2)
+        self.assertEqual((self.root / 'current.json').read_bytes(), pointer)
+        truncated = self.write_import('{"schema_version": 1, "records": [')
+        with self.assertRaises(TransferError):
+            local.import_file(self.root, truncated)
+        self.assertEqual((self.root / 'current.json').read_bytes(), pointer)
+
+    def test_expression_bearing_and_secret_bearing_input_fails_safe(self):
+        script = self.write_import('var games = [{"id": "PPSA00001"}]; stealCredentials();')
+        with self.assertRaises(TransferError):
+            local.import_file(self.root, script)
+        secret = fixture([record(sources=[source(password='hunter2')])])
+        with self.assertRaisesRegex(TransferError, 'password_fingerprint only'):
+            local.import_file(self.root, self.write_import(secret))
+        self.assertEqual(local.load_candidates(self.root)['candidates'], [])
+        self.assertNotIn('hunter2', json.dumps(local.load_candidates(self.root)))
+        registry = local.load_registry(self.root)
+        registry['sources'][0]['policy']['max_bytes'] = 64
+        local.save_registry(self.root, registry)
+        with self.assertRaisesRegex(TransferError, 'byte limit'):
+            local.import_file(self.root, self.write_import(fixture([record()])))
+
+    # -------------------------------------------------------------- dedup
+
+    def test_exact_duplicate_across_sources_merges_keeping_all_origins(self):
+        local.import_file(self.root, self.write_import(fixture([record()], source_id='manual')))
+        local.import_file(self.root, self.write_import(fixture([record()], source_id='listing-fixture')))
+        for candidate in local.load_candidates(self.root)['candidates']:
+            local.decide(self.root, candidate['candidate_id'], 'approved')
+        published = local.publish(self.root)
+        rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual({o['source'] for o in rows[0]['catalogOrigins']}, {'manual', 'listing-fixture'})
+
+    def test_same_name_different_platform_region_and_kind_stay_distinct(self):
+        records = [record(),
+                   record(region='USA'),
+                   record(title_id='CUSA00001'),
+                   record(kind='dlc', title='Synthetic Game DLC', requires={'title_id': 'PPSA00001'},
+                          sources=[source(url='https://example.test/dlc.zip', filename='dlc.zip')]),
+                   record(kind='update', title='Synthetic Game Update', requires={'title_id': 'PPSA00001'},
+                          sources=[source(url='https://example.test/patch.zip', filename='patch.zip', version='1.1')])]
+        self.import_and_publish(fixture(records))
+        entries = self.published_entries()
+        self.assertEqual(len(entries), 5)
+        kinds = {(e['identity']['title_id'], e['identity']['region'], e['identity']['kind']) for e in entries}
+        self.assertIn(('PPSA00001', 'EUR', 'base'), kinds)
+        self.assertIn(('PPSA00001', 'USA', 'base'), kinds)
+        self.assertIn(('CUSA00001', 'EUR', 'base'), kinds)
+        self.assertIn(('PPSA00001', 'EUR', 'dlc'), kinds)
+        dlc = next(e for e in entries if e['identity']['kind'] == 'dlc')
+        self.assertEqual(dlc['identity']['requires']['title_id'], 'PPSA00001')
+
+    def test_same_url_conflicting_metadata_is_flagged_not_merged(self):
+        self.import_and_publish(fixture([record()]))
+        changed = fixture([record(sources=[source(version='2.0', advertised_size=200)])])
+        result = local.import_file(self.root, self.write_import(changed))
+        self.assertEqual(len(result['created']), 1)
+        candidate = local.load_candidates(self.root)['candidates'][-1]
+        self.assertTrue(candidate['conflicts'])
+        diff = local.compute_diff(self.root)
+        self.assertEqual(len(diff['conflicts']), 1)
+        local.decide(self.root, candidate['candidate_id'], 'approved')
+        published = local.publish(self.root)
+        rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(len(rows), 2)  # contradictory variants are preserved, never erased
+
+    def test_password_fingerprint_distinguishes_sources_without_exporting_secrets(self):
+        records = [record(sources=[source(password_fingerprint='sha256:' + 'b' * 64),
+                                  source(url='https://example.test/other.zip', filename='other.zip',
+                                         password_fingerprint='sha256:' + 'c' * 64)])]
+        _, published = self.import_and_publish(fixture(records))
+        snapshot = Path(published['directory'])
+        rows = json.loads((snapshot / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r['passwordFingerprint'] for r in rows}, {'sha256:' + 'b' * 64, 'sha256:' + 'c' * 64})
+        for blob in [snapshot / 'catalog.js', snapshot / 'releases/PPSA00001.json']:
+            self.assertNotIn(b'archivePassword', blob.read_bytes())
+
+    # ----------------------------------------------------- review & publish
+
+    def test_tombstone_flow_retains_history_but_drops_export(self):
+        self.import_and_publish(fixture([record()], complete=True))
+        result = local.import_file(self.root, self.write_import(fixture([record(title_id='PPSA00009', title='Other')], complete=True)))
+        self.assertEqual(len(result['tombstones']), 1)
+        local.decide(self.root, result['tombstones'][0], 'approved')
+        for candidate in local.load_candidates(self.root)['candidates']:
+            if candidate['status'] == 'pending':
+                local.decide(self.root, candidate['candidate_id'], 'approved')
+        published = local.publish(self.root)
+        entries = self.published_entries()
+        gone = next(e for e in entries if e['identity']['title_id'] == 'PPSA00001')
+        self.assertTrue(gone['tombstoned'])
+        games = catalog.js_array((Path(published['directory']) / 'catalog.js').read_text(), 'games')
+        self.assertEqual([g['id'] for g in games], ['PPSA00009'])
+
+    def test_manual_override_survives_reimport_and_wins_at_publish(self):
+        self.import_and_publish(fixture([record(title='Wrong Name')]))
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        local.set_override(self.root, identity, 'title', 'Corrected Name')
+        changed = fixture([record(title='Importer Name', sources=[source(version='1.1')])])
+        result = local.import_file(self.root, self.write_import(changed))
+        local.decide(self.root, result['created'][0], 'approved')
+        published = local.publish(self.root)
+        games = catalog.js_array((Path(published['directory']) / 'catalog.js').read_text(), 'games')
+        self.assertEqual(games[0]['title'], 'Corrected Name')
+        entry = self.published_entries()[0]
+        self.assertEqual(entry['field_provenance']['title']['source_id'], 'override')
+
+    def test_failed_publish_leaves_last_good_untouched(self):
+        _, first = self.import_and_publish(fixture([record()]))
+        pointer = (self.root / 'current.json').read_bytes()
+        result = local.import_file(self.root, self.write_import(fixture([record(title='New Title', sources=[source(version='1.1')])])))
+        local.decide(self.root, result['created'][0], 'approved')
+        with patch.object(local, 'audit_export', side_effect=TransferError('injected audit failure')):
+            with self.assertRaises(TransferError):
+                local.publish(self.root)
+        self.assertEqual((self.root / 'current.json').read_bytes(), pointer)
+        self.assertEqual(local.load_published(self.root)['snapshot'], first['snapshot'])
+        # The approved candidate survives the failed publish and can retry.
+        self.assertNotEqual(local.publish(self.root)['snapshot'], first['snapshot'])
+
+    def test_publish_rollback_pointer_consistency(self):
+        _, first = self.import_and_publish(fixture([record()]))
+        result = local.import_file(self.root, self.write_import(fixture([record(title='Version Two', sources=[source(version='2.0')])])))
+        local.decide(self.root, result['created'][0], 'approved')
+        second = local.publish(self.root)
+        self.assertNotEqual(first['snapshot'], second['snapshot'])
+        rolled = local.rollback(self.root)
+        self.assertEqual(rolled['snapshot'], first['snapshot'])
+        self.assertEqual(self.published_entries()[0]['fields']['title'], 'Synthetic Game')
+        forward = local.rollback(self.root)
+        self.assertEqual(forward['snapshot'], second['snapshot'])
+        self.assertEqual(self.published_entries()[0]['fields']['title'], 'Version Two')
+
+    def test_evidence_dimensions_stay_separate(self):
+        self.import_and_publish(fixture([record()]))
+        contribution = self.published_entries()[0]['contributions'][0]
+        self.assertEqual(set(contribution['evidence']), set(local.EVIDENCE_DIMENSIONS))
+        self.assertIsNotNone(contribution['evidence']['listed'])
+        for dimension in local.EVIDENCE_DIMENSIONS[1:]:
+            self.assertIsNone(contribution['evidence'][dimension])
+        self.assertNotIn('verified', json.dumps(self.published_entries()))
+
+    def test_reports_redact_signed_url_parameters(self):
+        signed = 'https://example.test/game.zip?sig=SECRETVALUE&token=ABC123&part=1'
+        self.import_and_publish(fixture([record(sources=[source(url=signed)])]))
+        update = fixture([record(sources=[source(url='https://example.test/mirror.zip?sig=SECRETVALUE',
+                                                 filename='mirror.zip', version='1.0')])])
+        local.import_file(self.root, self.write_import(update))
+        rendered = local.render_diff(local.compute_diff(self.root))
+        self.assertNotIn('SECRETVALUE', rendered)
+        self.assertNotIn('ABC123', rendered)
+        self.assertIn('REDACTED', rendered)
+        candidates_text = json.dumps(local.redact(local.load_candidates(self.root)))
+        self.assertNotIn('SECRETVALUE', candidates_text)
+
+    def test_export_is_searchable_by_rust_cli(self):
+        if not CLI.is_file():
+            self.skipTest('release CLI not built')
+        _, published = self.import_and_publish(fixture([record()]))
+        check = subprocess.run([str(CLI), 'search', 'Synthetic', '--catalog-dir', published['directory']],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn('PPSA00001', check.stdout)
+        sources = subprocess.run([str(CLI), 'sources', 'PPSA00001', '--catalog-dir', published['directory']],
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(sources.returncode, 0, sources.stderr)
+        self.assertIn('example.test', sources.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
