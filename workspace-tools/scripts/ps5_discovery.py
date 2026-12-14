@@ -31,6 +31,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.request
@@ -128,16 +129,25 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class HttpTransport:
     """Live transport: one raw request, no redirect following (the runner
-    re-validates every hop), streamed body chunks."""
+    re-validates every hop), streamed body chunks. When a `remaining`
+    callable is supplied (the runner passes its budget's remaining run
+    allowance), every blocking operation's timeout is capped at that
+    allowance instead of the fixed default."""
 
-    def __init__(self, timeout=15):
+    def __init__(self, timeout=15, remaining=None):
         self.timeout = timeout
+        self.remaining = remaining
         self.opener = urllib.request.build_opener(_NoRedirect)
+
+    def _effective_timeout(self):
+        if self.remaining is None:
+            return self.timeout
+        return max(0.1, min(self.timeout, self.remaining()))
 
     def fetch(self, url, headers):
         request = urllib.request.Request(url, headers={'User-Agent': 'ps5-companion-discovery/1', **headers})
         try:
-            response = self.opener.open(request, timeout=self.timeout)
+            response = self.opener.open(request, timeout=self._effective_timeout())
             status = response.status
         except urllib.error.HTTPError as exc:
             response, status = exc, exc.code
@@ -145,12 +155,20 @@ class HttpTransport:
 
         def chunks():
             while True:
+                if self.remaining is not None:
+                    # Tighten the socket timeout to the remaining run
+                    # allowance before each blocking read, best effort.
+                    try:
+                        response.fp.raw._sock.settimeout(self._effective_timeout())
+                    except (AttributeError, OSError):
+                        pass
                 block = response.read(65536)
                 if not block:
                     break
                 yield block
 
-        return {'status': status, 'headers': response_headers, 'chunks': chunks()}
+        return {'status': status, 'headers': response_headers, 'chunks': chunks(),
+                'close': response.close}
 
 
 # ----------------------------------------------------------------- cache
@@ -296,6 +314,13 @@ def _read_body(response, budget, response_cap, cancel):
         raise Incomplete(f'unsupported content-encoding {encoding!r}')
     out = bytearray()
 
+    def room():
+        # Bounded by BOTH the per-response room and the run's remaining
+        # total allowance, plus a one-byte sentinel that proves overflow
+        # instead of allocating past either budget.
+        return max(0, min(response_cap - len(out),
+                          budget.limits['max_total_bytes'] - budget.total_bytes)) + 1
+
     def accept(data):
         if not data:
             return
@@ -304,28 +329,30 @@ def _read_body(response, budget, response_cap, cancel):
             raise Incomplete(f'response exceeds the per-response byte cap ({response_cap})')
         budget.add_bytes(len(data))
 
-    for chunk in response['chunks']:
-        cancel()
-        budget.check_deadline()
-        if decompressor is None:
-            offset = 0
-            while offset < len(chunk):
-                piece = chunk[offset:offset + (response_cap - len(out) + 1)]
-                offset += len(piece)
-                accept(piece)
-        else:
-            pending = chunk
-            while pending:
-                room = response_cap - len(out) + 1
-                produced = decompressor.decompress(pending, room)
-                accept(produced)
-                pending = decompressor.unconsumed_tail
-                if not produced and not pending:
-                    break
-    if decompressor is not None:
-        accept(decompressor.flush(response_cap - len(out) + 1))
-        if not decompressor.eof:
-            raise Incomplete('truncated gzip stream')
+    try:
+        for chunk in response['chunks']:
+            cancel()
+            budget.check_deadline()
+            if decompressor is None:
+                offset = 0
+                while offset < len(chunk):
+                    piece = chunk[offset:offset + room()]
+                    offset += len(piece)
+                    accept(piece)
+            else:
+                pending = chunk
+                while pending:
+                    produced = decompressor.decompress(pending, room())
+                    accept(produced)
+                    pending = decompressor.unconsumed_tail
+                    if not produced and not pending:
+                        break
+        if decompressor is not None:
+            accept(decompressor.flush(room()))
+            if not decompressor.eof:
+                raise Incomplete('truncated gzip stream')
+    except zlib.error as exc:
+        raise Incomplete(f'malformed gzip stream: {exc}') from exc
     budget.check_deadline()
     return bytes(out)
 
@@ -333,8 +360,10 @@ def _read_body(response, budget, response_cap, cancel):
 def _fetch_page(url, policy, budget, transport, cache, cancel, sleeper):
     """Fetch one listing page with rate limits, retries, redirect
     re-validation and conditional-request support. Returns
-    (status, headers, body_bytes); body is None on a 304 cache hit, with
-    the cached body returned instead."""
+    (status, headers, body_bytes); on a 304 the cached body is returned.
+    Streamed body reads live inside the same retry/recovery boundary as
+    the request itself: a reset or truncated read is a resumable
+    Incomplete, never an exception escaping the run."""
     budgets = policy['budgets']
     # The initial URL is validated like every hop: a resumed checkpoint
     # URL is not trusted just because an earlier policy allowed it.
@@ -361,27 +390,37 @@ def _fetch_page(url, policy, budget, transport, cache, cancel, sleeper):
                     sleeper(min(2 ** attempt, 8))
                     continue
                 raise Incomplete(f'fetch failed for {local.redact_url(current)}: {exc}') from exc
-            if response['status'] >= 500 and attempt < budgets['max_retries']:
+            status = response['status']
+            if status >= 500 and attempt < budgets['max_retries']:
                 attempt += 1
                 sleeper(min(2 ** attempt, 8))
                 continue
-            break
-        status = response['status']
-        if status in (301, 302, 303, 307, 308):
-            location = response['headers'].get('location')
-            if not location:
-                raise Incomplete(f'redirect without a Location from {local.redact_url(current)}')
-            from urllib.parse import urljoin
-            current = validate_target(urljoin(current, location), policy)
-            continue
-        if status == 304:
-            if not cached:
-                raise Incomplete(f'304 for {local.redact_url(current)} without a cached body')
-            return 304, cached[0], cached[1]
-        if status != 200:
-            raise Incomplete(f'HTTP {status} for {local.redact_url(current)}')
-        body = _read_body(response, budget, budgets['max_response_bytes'], cancel)
-        return 200, response['headers'], body
+            if status in (301, 302, 303, 307, 308):
+                location = response['headers'].get('location')
+                if not location:
+                    raise Incomplete(f'redirect without a Location from {local.redact_url(current)}')
+                from urllib.parse import urljoin
+                current = validate_target(urljoin(current, location), policy)
+                break
+            if status == 304:
+                if not cached:
+                    raise Incomplete(f'304 for {local.redact_url(current)} without a cached body')
+                return 304, cached[0], cached[1]
+            if status != 200:
+                raise Incomplete(f'HTTP {status} for {local.redact_url(current)}')
+            try:
+                body = _read_body(response, budget, budgets['max_response_bytes'], cancel)
+            except (OSError, http.client.HTTPException) as exc:
+                if attempt < budgets['max_retries']:
+                    attempt += 1
+                    sleeper(min(2 ** attempt, 8))
+                    continue
+                raise Incomplete(f'body read failed for {local.redact_url(current)}: {exc}') from exc
+            finally:
+                close = response.get('close')
+                if close:
+                    close()
+            return 200, response['headers'], body
     raise Incomplete('redirect limit exceeded')
 
 
@@ -403,7 +442,6 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
     policy = local.discovery_policy(source)
     if policy is None or not policy['enabled']:
         raise TransferError(f'source {source_id}: discovery is not enabled in its policy')
-    transport = transport or HttpTransport()
     state = _state_dir(root, source_id)
     state.mkdir(parents=True, exist_ok=True)
     cancel_flag = state / 'cancel.flag'
@@ -431,6 +469,11 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
         url = validate_target(policy['start_url'], policy)
         accumulated, pages_done, resumed_from = [], 0, None
     budget = _Budget(policy['budgets'], clock, sleeper)
+    if transport is None:
+        # The live transport's blocking timeouts are capped by the run's
+        # remaining time allowance, not a fixed constant.
+        transport = HttpTransport(
+            remaining=lambda: policy['budgets']['max_seconds'] - (clock() - budget.started))
     totals = {'created': 0, 'unchanged': 0, 'rejected': carried_rejected, 'observations': 0, 'tombstones': 0}
     cache = {}
     status, error = 'complete', None
@@ -539,16 +582,18 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
     return _redact_deep(summary)
 
 
+_EMBEDDED_URL = re.compile(r'https?://[^\s\'"<>\)\]]+')
+
+
 def _redact_deep(value):
-    """Redact secret-looking URL parameters in any string that parses as
-    an HTTP(S) URL, anywhere in a status structure. Internal state files
-    keep exact URLs (they are identity); only this public output path
-    redacts, using the same shared rules as the Phase 1 reports."""
+    """Full output redaction for discovery status/summaries: the shared
+    Phase 1 rules (secret-valued keys anywhere in the structure, signed
+    query parameters on URL strings) plus signed URLs embedded inside
+    prose such as transport error text. Internal state files keep exact
+    values (they are identity); only public output is redacted."""
+    value = local.redact(value)
     if isinstance(value, str):
-        parts = urlsplit(value)
-        if parts.scheme in ('http', 'https') and parts.netloc:
-            return local.redact_url(value)
-        return value
+        return _EMBEDDED_URL.sub(lambda match: local.redact_url(match.group(0)), value)
     if isinstance(value, list):
         return [_redact_deep(item) for item in value]
     if isinstance(value, dict):
