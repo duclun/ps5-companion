@@ -436,3 +436,92 @@ substituting the stale Overdrive catalog.
 ## Owner-aware download locks
 
 Use `ps5-lock.ps1 diagnose TITLE_ID` to inspect ownership locally, then `ps5-lock.ps1 recover TITLE_ID` only when eligible. `-Out` selects the exact custom title output. Recovery archives the stale marker, preserves partials/receipts, and starts no job. Live/unknown/legacy owners or any pipeline evidence stop recovery; never clear by age. See the repository docs/DOWNLOAD-LOCKS.md for boundaries.
+
+
+## Independent local catalog (issue #5, Phase 1)
+
+`ps5-catalog local ...` is our own catalog pipeline, independent of the
+storefront adapters above: a source registry, a canonical catalog model,
+fixture-based importers, a candidate inbox with dry-run diffs, and immutable
+publication with rollback. Phase 1 is offline and metadata-only - it never
+crawls, probes links, or downloads artifacts, and it does not change the
+Overdrive/BlackBox/Orbit paths. State lives under
+`cache/storefronts/independent` (override with `--root`):
+
+- `registry.json` - the source registry (created from a built-in default on
+  first use)
+- `candidates.json` - the candidate inbox and its decisions
+- `overrides.json` - manual corrections, applied last at publish and never
+  overwritten by imports
+- `snapshots/<sha256>/` - immutable published snapshots in the exact layout
+  the Rust CLI consumes (`catalog.js`, `releases/<TITLE_ID>.json`,
+  `provenance.json`) plus `canonical.json`, the full local model
+- `current.json` / `previous.json` - hashed pointers, flipped atomically
+
+### Registry format
+
+```json
+{"schema_version": 1, "sources": [
+  {"id": "manual", "name": "Manual submissions", "enabled": true,
+   "adapter": "manual-json", "adapter_version": 1, "schema_version": 1,
+   "policy": {"max_records": 1000, "max_bytes": 4194304,
+              "max_sources_per_record": 32, "max_url_length": 8192}}]}
+```
+
+Source IDs are stable (`[a-z0-9-]`), adapters are versioned, and policy
+bounds are data - validated against hard caps from the existing codebase, so
+a bad registry cannot widen the import surface. Phase 1 adapters are
+`manual-json` (hand submissions) and `listing-json` (the seam later phases
+plug live sources into); both read the same local JSON shape.
+
+### Import format and workflow
+
+An import file is `{"schema_version": 1, "source_id": "manual",
+"complete": false, "records": [...]}`. Each record names a title ID,
+platform is derived from it, `region`, `kind` (`base`/`update`/`dlc`/
+`bundle`; non-base kinds must declare `requires` - their base title), title
+metadata, and a `sources` list (provider, URL/browser URL, format/artifact/
+content formats, version, filename, archive `part`/`volume`, advertised and
+observed sizes kept distinct, firmware bounds, SHA-256, and
+`password_fingerprint` as `sha256:<hex>`). Raw passwords are refused
+outright - only the fingerprint may be carried, and it is the only password
+material in exports (`passwordFingerprint`), keeping password-distinct
+sources distinct exactly as the merged builder's identity does.
+
+Workflow: `import` validates records into pending candidates (invalid
+records are quarantined with reasons; an all-invalid file fails) ->
+`diff` shows additions, updates, tombstones, and conflicts against the
+published snapshot -> `approve`/`reject`/`defer` decide -> `publish` applies
+approved candidates plus overrides, audits the export (duplicate title/
+source identities, provenance on every record, parseable by the existing
+`js_array` parser, no password material), and flips the pointers only after
+the audit passes. A failed publish leaves last-good untouched. `rollback`
+restores the previous snapshot. With `"complete": true`, an import also
+raises tombstone candidates for published entries that source no longer
+lists - removals are reviewable, never automatic deletions.
+
+Deduplication is conservative: contributions merge only on exact semantic
+identity (title ID, exact URL/browser URL, formats, version, part/volume,
+password fingerprint, digest, region, firmware bounds, category, kind),
+keeping every contributing origin. Same-name different platform/region,
+base vs DLC, and different versions or parts stay distinct. Identical
+URL/digest with differing semantics is flagged as a conflict for review,
+never silently merged or erased. Evidence stays in separate dimensions
+(`listed`, `link_checked`, `downloaded`, `inspected`, `transferred`,
+`user_confirmed`) - there is no single "verified" flag. Reports redact
+secret-looking URL query parameters.
+
+```powershell
+python scripts/ps5_catalog.py local sources list
+python scripts/ps5_catalog.py local import .\listings.json
+python scripts/ps5_catalog.py local diff
+python scripts/ps5_catalog.py local approve --all
+python scripts/ps5_catalog.py local publish
+python scripts/ps5_catalog.py local rollback
+python scripts/ps5_catalog.py local status
+```
+
+(`ps5_local_catalog.py` also runs standalone with the same commands. The
+`ps5-catalog.ps1` wrapper still covers only refresh/build.) The exported
+snapshot is a normal catalog directory:
+`ps5-companion search <title> --catalog-dir <snapshot>` works against it.
