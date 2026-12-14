@@ -7,6 +7,7 @@ and the approved README variant append.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -365,6 +366,50 @@ class TestInstall(unittest.TestCase):
             self.assertEqual(deploy.cmd_install(self.args()), 2)
         self.assertFalse((self.target / 'deployment-record.json').exists())
 
+    def _link(self, link, target_path):
+        try:
+            link.symlink_to(target_path, target_is_directory=target_path.is_dir())
+        except OSError:
+            self.skipTest('symlink creation not permitted here')
+
+    def test_install_refuses_linked_destination_directory(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        self.target.mkdir(parents=True)
+        self._link(self.target / 'scripts', outside)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((self.target / 'deployment-record.json').exists())
+
+    def test_install_refuses_linked_tooling_directory(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        (self.target / 'scripts').mkdir(parents=True)
+        self._link(self.target / 'deployment', outside)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_install_refuses_linked_destination_file_with_identical_content(self):
+        outside_file = self.tmp / 'outside.py'
+        outside_file.write_bytes(b'tool code\n')
+        dest = self.target / 'scripts' / 'tool.py'
+        dest.parent.mkdir(parents=True)
+        self._link(dest, outside_file)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(outside_file.read_bytes(), b'tool code\n')
+        self.assertFalse((self.target / 'deployment-record.json').exists())
+
+    def test_install_refuses_linked_launcher(self):
+        outside_file = self.tmp / 'outside.sh'
+        wrapper = self.source / 'deployment' / 'local-catalog.sh'
+        outside_file.write_bytes(wrapper.read_bytes())
+        launcher = self.tmp / 'deploy' / 'local-catalog.sh'
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        self._link(launcher, outside_file)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertFalse((self.target / 'scripts/tool.py').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'the installed entry point is a POSIX shell script')
     def test_installed_entry_point_runs(self):
         cli = self.source / 'scripts' / 'ps5_local_catalog.py'
         cli.write_bytes(b"import argparse\np = argparse.ArgumentParser()\n"

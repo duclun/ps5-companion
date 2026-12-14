@@ -514,9 +514,18 @@ def cmd_install(args):
     problems = []
     plan = []  # (destination Path, frozen bytes, sha256)
 
-    def stage(source_path, dest_path, expected=None, label='file'):
+    def stage(source_path, dest_path, expected=None, label='file', dest_base=None):
+        dest_base = target if dest_base is None else dest_base
         if not _contained(source, source_path) or _has_link_component(source, source_path.relative_to(source)):
             problems.append(f'{label}: source path escapes the source tree or is linked')
+            return
+        # Destination side: resolved containment inside the allowed
+        # layout (the target tree, or the deployment root for the one
+        # launcher file) and no linked component anywhere in the path -
+        # a pre-linked child directory must not let a write escape.
+        if not _contained(dest_base, dest_path) or \
+                _has_link_component(dest_base, dest_path.relative_to(dest_base)):
+            problems.append(f'{label}: destination escapes the installation layout or is linked')
             return
         if not source_path.exists():
             problems.append(f'{label}: missing from the source checkout')
@@ -560,12 +569,16 @@ def cmd_install(args):
                         launcher = plan[-1]
     if launcher is not None:
         dest = target.parent / 'local-catalog.sh'
-        if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() != launcher[2]:
+        if not _contained(target.parent, dest) or _has_link_component(target.parent, dest.name):
+            problems.append('local-catalog.sh: launcher destination is linked; refusing')
+        elif dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() != launcher[2]:
             problems.append('local-catalog.sh: a different launcher already exists at the '
                             'deployment root; refusing to overwrite it')
         else:
             plan.append((dest, launcher[1], launcher[2]))
     record_path = target / 'deployment-record.json'
+    if _has_link_component(target, record_path.name):
+        problems.append('deployment-record.json: destination is linked; refusing')
     if record_path.exists():
         try:
             existing = json.loads(record_path.read_text())
