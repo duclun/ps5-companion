@@ -495,6 +495,44 @@ class TestInstall(unittest.TestCase):
         self.assertTrue((self.target / 'upgrade-journal.json').exists())
         self.assertEqual((backup / '0').read_bytes(), b'tool code\n')
 
+    def test_upgrade_failed_restore_preserves_recovery_data(self):
+        import contextlib
+        import io
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self._evolve_source()
+        real_write = deploy._atomic_write
+
+        def flaky(path, data):
+            if path.name == 'newmod.py':
+                raise OSError('simulated apply interruption')
+            if path.name == 'tool.py' and data == b'tool code\n':
+                raise OSError('simulated restore failure')
+            return real_write(path, data)
+
+        out = io.StringIO()
+        with unittest.mock.patch.object(deploy, '_atomic_write', flaky):
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade')), 2)
+        # mixed state, but the recovery data survives and no clean
+        # rollback is claimed
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code v2\n')
+        self.assertTrue((self.target / 'upgrade-journal.json').exists())
+        self.assertTrue((self.target / '.upgrade-backup').exists())
+        self.assertIn('rollback INCOMPLETE', out.getvalue())
+        self.assertNotIn('rolled back cleanly', out.getvalue())
+        # a later edit to another journaled file is preserved and refuses
+        manifest_copy = self.target / 'snapshot-sha256.json'
+        original = manifest_copy.read_bytes()
+        manifest_copy.write_bytes(b'{"files": {}}\n')
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 2)
+        self.assertEqual(manifest_copy.read_bytes(), b'{"files": {}}\n')
+        manifest_copy.write_bytes(original)
+        # with the failure released, the preserved journal recovers v1
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 0)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+        self.assertFalse((self.target / 'scripts/newmod.py').exists())
+        self.assertFalse((self.target / 'upgrade-journal.json').exists())
+
     def test_upgrade_dry_run_writes_nothing(self):
         self.assertEqual(deploy.cmd_install(self.args()), 0)
         self._evolve_source()

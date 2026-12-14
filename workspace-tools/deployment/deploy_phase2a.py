@@ -785,11 +785,19 @@ def cmd_upgrade(args):
     except OSError as exc:
         validation = _validate_upgrade_journal(target, journal)
         restore_problems = validation or _upgrade_restore(target, journal)
-        if not validation:
+        if not restore_problems:
+            # Recovery data is released ONLY after validation and every
+            # restore operation succeeded.
             (target / UPGRADE_JOURNAL).unlink(missing_ok=True)
             shutil.rmtree(backup, ignore_errors=True)
-        print(f'UPGRADE FAILED: {exc}; rolled back '
-              f'({len(restore_problems)} restore problem(s))')
+            print(f'UPGRADE FAILED: {exc}; rolled back cleanly')
+        else:
+            for problem in restore_problems:
+                print(f'  restore problem: {problem}')
+            print(f'UPGRADE FAILED: {exc}; rollback INCOMPLETE - the upgrade '
+                  'journal and backups are preserved and a new upgrade stays '
+                  'blocked; recover with: deploy_phase2a.py upgrade-rollback '
+                  f'--target {target}')
         return 2
     new_record = dict(record)
     new_record.update({
