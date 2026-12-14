@@ -57,3 +57,18 @@ jobs:
       - name: Python deployment-tool suites
         working-directory: workspace-tools/deployment
         run: python -m unittest discover -s . -p "test_*.py"
+      # The fake-source unit tests cannot catch a stale payload pin:
+      # verify the real checkout's manifest against its bytes and run
+      # a real clean-install dry-run, which refuses on any mismatch.
+      - name: Verify snapshot manifest and clean-install dry-run
+        run: |
+          python - <<'EOF'
+          import hashlib, json
+          from pathlib import Path
+          manifest = json.loads(Path('workspace-tools/snapshot-sha256.json').read_text())
+          bad = [rel for rel, want in manifest['files'].items()
+                 if hashlib.sha256((Path('workspace-tools') / rel).read_bytes()).hexdigest() != want]
+          assert not bad, f'stale snapshot pins: {bad}'
+          print(f"manifest verified: {len(manifest['files'])} payload pins match the checkout")
+          EOF
+          python workspace-tools/deployment/deploy_phase2a.py install --target /tmp/ci-install-check --dry-run

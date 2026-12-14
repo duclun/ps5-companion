@@ -475,6 +475,26 @@ class TestInstall(unittest.TestCase):
         self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
         self.assertFalse((self.target / 'upgrade-journal.json').exists())
 
+    def test_upgrade_rollback_refuses_mixed_managed_and_unmanaged(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        note = self.target / 'user-note.txt'
+        note.write_bytes(b'precious\n')
+        backup = self.target / '.upgrade-backup'
+        backup.mkdir()
+        (backup / '0').write_bytes(b'tool code\n')
+        (self.target / 'scripts/tool.py').write_bytes(b'tool code v2\n')
+        self._write_journal([
+            {'path': str(self.target / 'scripts/tool.py'), 'pre': sha(b'tool code\n'),
+             'post': sha(b'tool code v2\n'), 'backup': '0'},
+            {'path': str(note), 'pre': None, 'post': sha(b'precious\n'), 'backup': None},
+        ])
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 2)
+        # the ENTIRE rollback refused: every byte, journal and backup kept
+        self.assertEqual(note.read_bytes(), b'precious\n')
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code v2\n')
+        self.assertTrue((self.target / 'upgrade-journal.json').exists())
+        self.assertEqual((backup / '0').read_bytes(), b'tool code\n')
+
     def test_upgrade_dry_run_writes_nothing(self):
         self.assertEqual(deploy.cmd_install(self.args()), 0)
         self._evolve_source()

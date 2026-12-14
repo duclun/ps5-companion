@@ -245,6 +245,44 @@ def _append_quarantines(root, source_id, run_id, quarantines):
 
 MAX_EVIDENCE_LINKS = 5000
 MAX_CLAIMS_PER_LINK = 10
+MAX_RETRIEVALS_PER_CLAIM = 8
+MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
+
+
+def _link_freshness(claims):
+    return max((c.get('last_at', '') for c in claims), default='')
+
+
+def _trim_evidence(stored):
+    """Enforce the evidence bounds across ALL dimensions: total link
+    identities (counted nested, not per record group), claims per
+    link, retrievals per claim, and total serialized bytes. Retention
+    is explicit and recency-based: the least-recently-observed links
+    are evicted first (whole record groups only when every link in
+    them is stale); eviction is the documented trade-off of a bounded
+    review store, never a silent per-claim edit."""
+    total_links = sum(len(group) for group in stored.values())
+
+    def evict_oldest_link():
+        victim = None
+        for rid, group in stored.items():
+            for link_id, claims in group.items():
+                fresh = _link_freshness(claims)
+                if victim is None or fresh < victim[0]:
+                    victim = (fresh, rid, link_id)
+        if victim is None:
+            return False
+        _, rid, link_id = victim
+        del stored[rid][link_id]
+        if not stored[rid]:
+            del stored[rid]
+        return True
+
+    while total_links > MAX_EVIDENCE_LINKS and evict_oldest_link():
+        total_links -= 1
+    while len(json.dumps(stored)) > MAX_EVIDENCE_BYTES and evict_oldest_link():
+        pass
+    return stored
 
 
 def _save_evidence(root, source_id, evidence, run_id, retrieval):
@@ -275,9 +313,8 @@ def _save_evidence(root, source_id, evidence, run_id, retrieval):
                 match['last_at'] = local.now()
                 if retrieval not in match['retrievals']:
                     match['retrievals'].append(retrieval)
-    while len(stored) > MAX_EVIDENCE_LINKS:
-        stored.pop(next(iter(stored)))
-    _atomic_json(path, stored)
+                    del match['retrievals'][:-MAX_RETRIEVALS_PER_CLAIM]
+    _atomic_json(path, _trim_evidence(stored))
 
 
 def _append_run(root, source_id, record):

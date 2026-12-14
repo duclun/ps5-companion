@@ -801,6 +801,27 @@ class TestReReviewRegressions(DiscoveryCase):
         self.assertEqual(quarantines[-1]['link_id'],
                          pegasus_identity('PPSA12345', 'https://example.test/f/bp'))
 
+    def test_pegasus_evidence_bounds_count_nested_links(self):
+        evidence = {'pegasus:PPSA12345:USA:base': [
+            {'link_id': f'sha256:{i:064x}', 'label': f'L{i}',
+             'url': f'https://example.test/{i}'} for i in range(5001)]}
+        discovery._save_evidence(self.root, 'pegasus-test', evidence, 'run-1', 'sha256:aaa')
+        stored = json.loads((self.root / 'discovery' / 'pegasus-test'
+                             / 'pegasus-evidence.json').read_text())
+        total = sum(len(group) for group in stored.values())
+        self.assertEqual(total, discovery.MAX_EVIDENCE_LINKS)
+        # repeated changed-body refreshes of an unchanged claim stay bounded
+        one = {'pegasus:PPSA12345:USA:base': [
+            {'link_id': 'sha256:beef', 'label': 'Same', 'url': 'https://example.test/x'}]}
+        for n in range(12):
+            discovery._save_evidence(self.root, 'pegasus-test', one, f'run-{n}',
+                                     f'sha256:{n:064x}')
+        stored = json.loads((self.root / 'discovery' / 'pegasus-test'
+                             / 'pegasus-evidence.json').read_text())
+        claim = stored['pegasus:PPSA12345:USA:base']['sha256:beef'][0]
+        self.assertLessEqual(len(claim['retrievals']), discovery.MAX_RETRIEVALS_PER_CLAIM)
+        self.assertEqual(claim['last_run'], 'run-11')
+
     def test_pegasus_schema_drift_is_refused(self):
         self._pegasus_source()
         document = {'name': 'DLPSGame', 'version': 2, 'packages': []}

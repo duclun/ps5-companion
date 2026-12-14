@@ -53,9 +53,13 @@ title IDs are PPSA (PS5); CUSA (PS4) is accepted by the same rule.
   link identity (hash of title ID + exact URL) keeps every distinct
   label/URL claim with first/last run and retrieval references, so a
   changed label at the same URL never erases the earlier claim, and
-  an unchanged refresh only advances last-seen. Per-item quarantine
-  reasons persist alongside, carrying the same link identity for
-  every classification branch.
+  an unchanged refresh only advances last-seen. The store is bounded
+  on every dimension - 5,000 link identities counted across all
+  record groups, 10 claims per link, 8 retrieval references per
+  claim, 4 MiB serialized - with explicit recency-based retention:
+  the least-recently-observed links are evicted first. Per-item
+  quarantine reasons persist alongside, carrying the same link
+  identity for every classification branch.
 - Records group by (region, kind) and chunk at the canonical
   32-sources-per-record cap (same-identity records in one import merge
   into one candidate, as Phase 1 already defines). Non-base records

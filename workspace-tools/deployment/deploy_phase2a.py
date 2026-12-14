@@ -76,11 +76,11 @@ MANAGED = {
     'scripts/ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': 'c6c722b95b9455a994c37354f0cf72fd0593ad632025f83c04d5f9b9502d9afd'},
+        'new': 'a18c5296ef02866c92fe526d4e280897f36bd6f0840b42e3dc9895063432a9f7'},
     'scripts/test_ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': '45f2b0da5d9b4cbd3dc2b4f47d054be58d97a03cdf143332363b70d2dc634d5d'},
+        'new': '684cf00c1e53707c0733b792afe4e93294c0443531b68a66f97c86e0d7a4423d'},
 }
 MANIFEST = 'snapshot-sha256.json'
 
@@ -516,11 +516,47 @@ def _validate_upgrade_journal(target, journal):
                         '(upgrade already committed or record edited)')
     if not _is_hash(journal.get('record_pre_sha256')):
         problems.append('journal record binding is not a SHA-256 hash')
+    # Destinations are authorized by the deployment record's managed
+    # set, not by containment alone: only files/tooling the record
+    # tracks, plus the designated launcher, may ever be restored.
+    managed = set()
+    try:
+        record = json.loads(record_path.read_text())
+        files, tooling = record['files'], record['tooling']
+        if not (isinstance(files, dict) and isinstance(tooling, dict)
+                and all(isinstance(k, str) and _is_hash(v) for k, v in files.items())
+                and all(isinstance(k, str) and _is_hash(v) for k, v in tooling.items())):
+            problems.append('deployment record has a malformed files/tooling map')
+        else:
+            managed = {target / rel for rel in files}
+            managed.add(target / 'snapshot-sha256.json')
+            for rel in tooling:
+                if rel == 'deployment/local-catalog.sh':
+                    managed.add(target.parent / 'local-catalog.sh')
+                else:
+                    managed.add(target / rel)
+            # The other half of the transaction plan: the manifest of
+            # the checkout THIS tool belongs to (the upgrade source, or
+            # the upgraded installation on a later rollback) authorizes
+            # destinations the upgrade ADDED, which the old record
+            # cannot know about. It is read from the tool's own tree,
+            # never from the journal.
+            try:
+                source_manifest = json.loads(
+                    (repo_root() / 'snapshot-sha256.json').read_text())
+                managed |= {target / rel for rel in source_manifest['files']}
+            except (OSError, json.JSONDecodeError, KeyError, TypeError):
+                pass
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        problems.append('deployment record is unreadable or malformed')
     entries = journal.get('entries')
     if not isinstance(entries, list):
         return problems + ['upgrade journal entries are not a list']
     backup = target / UPGRADE_BACKUP
     launcher = target.parent / 'local-catalog.sh'
+    managed.add(launcher)
+    forbidden = {record_path, target / UPGRADE_JOURNAL}
+    seen = set()
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {'path', 'pre', 'post', 'backup'}:
             problems.append('upgrade journal entry has an unexpected shape')
@@ -529,15 +565,22 @@ def _validate_upgrade_journal(target, journal):
         if dest is None or not dest.is_absolute():
             problems.append('upgrade journal entry path is not absolute')
             continue
+        if dest in seen:
+            problems.append(f'{dest}: duplicate journal destination')
+            continue
+        seen.add(dest)
+        if dest in forbidden or _contained(backup, dest):
+            problems.append(f'{dest}: destination is the transaction state itself')
+            continue
+        if dest not in managed:
+            problems.append(f'{dest}: destination is not in the deployment '
+                            'record\'s managed set')
+            continue
         if dest == launcher:
             if _has_link_component(target.parent, dest.name):
                 problems.append(f'{dest}: launcher destination is linked')
-        elif _contained(target, dest):
-            if _has_link_component(target, dest.relative_to(target)):
-                problems.append(f'{dest}: destination has a linked component')
-        else:
-            problems.append(f'{dest}: destination escapes the installation layout')
-            continue
+        elif _has_link_component(target, dest.relative_to(target)):
+            problems.append(f'{dest}: destination has a linked component')
         pre, post, saved = entry['pre'], entry['post'], entry['backup']
         if not _is_hash(post) or (pre is not None and not _is_hash(pre)):
             problems.append(f'{dest}: journal hashes are malformed')
