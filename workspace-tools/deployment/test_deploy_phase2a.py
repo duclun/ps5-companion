@@ -59,7 +59,9 @@ class DeployCase(unittest.TestCase):
         self.delta_file.write_bytes(DELTA)
         patchers = [mock.patch.object(deploy, 'MANAGED', managed),
                     mock.patch.object(deploy, 'repo_root', lambda: self.source),
-                    mock.patch.object(deploy, 'DELTA_PATH', self.delta_file)]
+                    mock.patch.object(deploy, 'DELTA_PATH', self.delta_file),
+                    mock.patch.object(deploy, 'DELTA_SHA256', sha(DELTA)),
+                    mock.patch.object(deploy, 'APPROVED_README_VARIANT', sha(VARIANT_README))]
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -148,6 +150,87 @@ class DeployCase(unittest.TestCase):
         saved.write_bytes(b'tampered backup')
         self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
         self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+
+    def test_interruption_after_replacement_still_rolls_back(self):
+        real_write = deploy._atomic_write
+        state = {'written': False}
+
+        def write_then_raise(path, data):
+            result = real_write(path, data)
+            if path.name == 'ps5_local_catalog.py' and not state['written']:
+                state['written'] = True
+                raise OSError('interrupted immediately after replacement')
+            return result
+
+        with mock.patch.object(deploy, '_atomic_write', write_then_raise):
+            self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 2)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+        backups = list(self.target.glob('.phase2a-backup-*'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backups[0])), 0)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), OLD_LOCAL)
+
+    def test_interruption_during_journal_rewrite_keeps_recovery(self):
+        real_write = deploy._atomic_write
+        calls = {'journal': 0}
+
+        def flaky_write(path, data):
+            if path.name == 'mapping.json':
+                calls['journal'] += 1
+                if calls['journal'] == 2:
+                    raise OSError('interrupted during journal rewrite')
+            return real_write(path, data)
+
+        with mock.patch.object(deploy, '_atomic_write', flaky_write):
+            self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 2)
+        backups = list(self.target.glob('.phase2a-backup-*'))
+        mapping = json.loads((backups[0] / 'mapping.json').read_text())
+        self.assertEqual(mapping['files']['scripts/ps5_local_catalog.py']['post_sha256'], sha(NEW_LOCAL))
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backups[0])), 0)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), OLD_LOCAL)
+
+    def test_null_backup_copy_cannot_turn_restore_into_deletion(self):
+        backup = self.deploy_ok()
+        mapping_path = backup / 'mapping.json'
+        mapping = json.loads(mapping_path.read_text())
+        mapping['files']['scripts/ps5_local_catalog.py']['backup_copy'] = None
+        mapping_path.write_text(json.dumps(mapping, indent=2) + '\n')
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+
+    def test_incomplete_files_mapping_refuses(self):
+        backup = self.deploy_ok()
+        mapping_path = backup / 'mapping.json'
+        mapping = json.loads(mapping_path.read_text())
+        del mapping['files']['scripts/README.md']
+        mapping_path.write_text(json.dumps(mapping, indent=2) + '\n')
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+
+    def test_variant_deploy_is_idempotent(self):
+        (self.target / 'scripts/README.md').write_bytes(VARIANT_README)
+        self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 0)
+        first = sorted(self.target.glob('.phase2a-backup-*'))[-1]
+        deployed = (self.target / 'scripts/README.md').read_bytes()
+        self.assertEqual(deployed, VARIANT_README + DELTA)
+        problems, _plan = deploy.preflight(self.target)
+        self.assertEqual(problems, [])
+        self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 0)
+        self.assertEqual((self.target / 'scripts/README.md').read_bytes(), deployed)
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=first)), 0)
+        self.assertEqual((self.target / 'scripts/README.md').read_bytes(), VARIANT_README)
+
+    def test_rollback_refuses_linked_target_component(self):
+        backup = self.deploy_ok()
+        added = self.target / 'scripts/ps5_discovery.py'
+        outside = self.tmp / 'outside.py'
+        outside.write_bytes(NEW_DISCOVERY)
+        added.unlink()
+        try:
+            added.symlink_to(outside)
+        except OSError:
+            self.skipTest('symlink creation not permitted here')
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
 
     def test_approved_readme_variant_is_appended_not_replaced(self):
         (self.target / 'scripts/README.md').write_bytes(VARIANT_README)
