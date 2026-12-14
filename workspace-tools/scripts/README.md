@@ -424,6 +424,14 @@ release model is single-URL and splitting would misrepresent one multi-file
 source as alternative sources, so such records are excluded from the snapshot
 and counted as `dropped_records` in the refresh result.
 
+`ps5-catalog build` adopts BlackBox as its base catalog source: when a
+BlackBox delta snapshot is published, build uses it (provenance stamped
+`BlackBox` / `D3ATHLY/blackbox` with the feed and base commits) instead of
+the Overdrive checkout or its frozen delta. With no published snapshot,
+build falls back to the previous Overdrive behavior unchanged; a published
+snapshot that fails validation stops the build rather than silently
+substituting the stale Overdrive catalog.
+
 
 ## Owner-aware download locks
 

@@ -278,15 +278,34 @@ def js_array(data, name):
     raise TransferError('unclosed Overdrive catalog array')
 
 
-def build(overdrive, cache=CACHE, *, use_delta=True):
+def build(overdrive, cache=CACHE, *, use_delta=True, blackbox_data=None):
     original_overdrive = Path(overdrive)
     delta_origin = None
+    source_name = 'Overdrive'
     if use_delta:
-        from ps5_catalog_delta import select
-        overdrive = select(overdrive, cache)
-        if overdrive != original_overdrive:
-            receipt = bounded_json(overdrive.parent / 'snapshot.json', 8*1024*1024)
-            delta_origin = {'store': 'Overdrive', 'repository': 'MyLuxy/overdrive', 'commit': receipt['feed_commit'], 'base_commit': receipt['base_commit']}
+        adopted = None
+        if blackbox_data is not None:
+            # BlackBox is the active catalog publisher: its delta feed is
+            # current while Overdrive's has been frozen since 2026-10-26.
+            # Adopt a published BlackBox snapshot when one exists; a missing
+            # pointer falls back to Overdrive below, but a published
+            # snapshot that fails validation fails closed inside select().
+            from ps5_blackbox_delta import select as select_blackbox
+            checkout = Path(blackbox_data)
+            chosen = select_blackbox(checkout, cache)
+            if chosen != checkout:
+                receipt = bounded_json(chosen.parent / 'snapshot.json', 8*1024*1024)
+                delta_origin = {'store': 'BlackBox', 'repository': 'D3ATHLY/blackbox', 'commit': receipt['feed_commit'], 'base_commit': receipt['base_commit']}
+                adopted = chosen
+                source_name = 'BlackBox'
+        if adopted is not None:
+            overdrive = adopted
+        else:
+            from ps5_catalog_delta import select
+            overdrive = select(overdrive, cache)
+            if overdrive != original_overdrive:
+                receipt = bounded_json(overdrive.parent / 'snapshot.json', 8*1024*1024)
+                delta_origin = {'store': 'Overdrive', 'repository': 'MyLuxy/overdrive', 'commit': receipt['feed_commit'], 'base_commit': receipt['base_commit']}
     catalog = overdrive / 'catalog.js'
     raw = bounded_bytes(catalog)
     inputs = {catalog: (hashlib.sha256(raw).hexdigest(), LIMIT)}
@@ -297,14 +316,14 @@ def build(overdrive, cache=CACHE, *, use_delta=True):
         for game in block:
             title = game.get('id')
             if not isinstance(title, str) or not TITLE.fullmatch(title) or title in titles:
-                raise TransferError('invalid or duplicate Overdrive title ID')
+                raise TransferError(f'invalid or duplicate {source_name} title ID')
             titles[title] = game
-            game['catalogs'] = ['Overdrive']
+            game['catalogs'] = [source_name]
             path = overdrive / 'releases' / (title + '.json')
             raw = bounded_bytes(path, 8 * 1024 * 1024)
             inputs[path] = (hashlib.sha256(raw).hexdigest(), 8 * 1024 * 1024)
             records = json.loads(raw.decode('utf-8-sig'))
-            if not isinstance(records, list): raise TransferError('invalid Overdrive release list')
+            if not isinstance(records, list): raise TransferError(f'invalid {source_name} release list')
             if delta_origin:
                 for row in records:
                     row.setdefault('catalogProvenance', dict(delta_origin, release_id=row['id']))
@@ -355,7 +374,7 @@ def build(overdrive, cache=CACHE, *, use_delta=True):
     manifest = {name: hashlib.sha256(value).hexdigest() for name, value in sorted(blobs.items())}
     for path, (digest, limit) in inputs.items():
         if hashlib.sha256(bounded_bytes(path, limit)).hexdigest() != digest:
-            raise TransferError('Overdrive catalog changed during build; retry without publishing mixed metadata')
+            raise TransferError(f'{source_name} catalog changed during build; retry without publishing mixed metadata')
     key = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
     destination = cache / 'combined' / key
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -386,7 +405,7 @@ def main(argv=None):
     parser.add_argument('--orbit-key-header', type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == 'build': print(build(args.overdrive, args.cache))
+        if args.command == 'build': print(build(args.overdrive, args.cache, blackbox_data=args.blackbox_data))
         else:
             failed = False
             # 'all' deliberately excludes blackbox-delta: it needs a local
