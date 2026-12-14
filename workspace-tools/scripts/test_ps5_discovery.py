@@ -589,3 +589,77 @@ class TestReviewRegressions(DiscoveryCase):
         self.assertNotIn('SYNTHETICSECRET', json.dumps(status))
         raw_checkpoint = (self.root / 'discovery' / 'feed-test' / 'checkpoint.json').read_text()
         self.assertIn('SYNTHETICSECRET', raw_checkpoint)
+
+
+class TestReReviewRegressions(DiscoveryCase):
+    """Regressions for the PR #8 re-review (4 remaining boundary cases)."""
+
+    def set_feed_budgets(self, **budgets):
+        registry = local.load_registry(self.root)
+        for source in registry['sources']:
+            if source['id'] == 'feed-test':
+                source['discovery']['budgets'] = budgets
+        local.save_registry(self.root, registry)
+
+    def test_total_budget_bounds_decompression_before_allocation(self):
+        big = page([record(title='z' * 4000)])
+        big['gzip'] = True
+        transport = discovery.FixtureTransport({FEED: [big]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0,
+                                     max_response_bytes=8 * 1024 * 1024, max_total_bytes=1024))
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('total byte budget', summary['error'])
+        self.assertLessEqual(summary['bytes'], 1024 + 4096)
+
+    def test_redaction_covers_secret_keys_and_urls_embedded_in_prose(self):
+        bad = record(title_id='PPSA00009', title='Bad', archive_password='SYNTHETICPW')
+        transport = discovery.FixtureTransport({
+            FEED: [page([record(), bad], FEED2)],
+            FEED2: [{'error': 'failure at https://example.test/list?token=EMBEDDEDTOKEN'}]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0, max_retries=0))
+        summary = self.run_discovery(transport)
+        self.assertNotIn('EMBEDDEDTOKEN', summary['error'] or '')
+        status = discovery.discover_status(self.root, 'feed-test')
+        rendered = json.dumps(status)
+        self.assertNotIn('SYNTHETICPW', rendered)
+        self.assertNotIn('EMBEDDEDTOKEN', rendered)
+        raw_checkpoint = (self.root / 'discovery' / 'feed-test' / 'checkpoint.json').read_text()
+        self.assertIn('SYNTHETICPW', raw_checkpoint)
+
+    def test_http_transport_timeout_capped_by_remaining_allowance(self):
+        transport = discovery.HttpTransport(timeout=15, remaining=lambda: 1.0)
+        self.assertEqual(transport._effective_timeout(), 1.0)
+        transport = discovery.HttpTransport(timeout=15, remaining=lambda: 90.0)
+        self.assertEqual(transport._effective_timeout(), 15)
+        transport = discovery.HttpTransport(timeout=15)
+        self.assertEqual(transport._effective_timeout(), 15)
+
+    def test_body_read_failures_are_recoverable_run_outcomes(self):
+        def resetting_chunks():
+            yield json.dumps({'records': [record()], 'next': None}).encode()[:10]
+            raise OSError('body connection reset')
+
+        class ResetTransport:
+            def fetch(self, url, headers):
+                return {'status': 200, 'headers': {'content-type': 'application/json'},
+                        'chunks': resetting_chunks()}
+
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0, max_retries=0))
+        summary = discovery.discover(self.root, 'feed-test', transport=ResetTransport(),
+                                     clock=self.clock, sleeper=self.sleeper)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('body read failed', summary['error'])
+        runs = json.loads((self.root / 'discovery' / 'feed-test' / 'runs.json').read_text())
+        self.assertEqual(runs[-1]['status'], 'incomplete')
+        self.assertEqual(summary['tombstones'], 0)
+
+    def test_malformed_gzip_is_a_controlled_incomplete(self):
+        step = {'status': 200, 'headers': {'content-type': 'application/json',
+                                           'content-encoding': 'gzip'},
+                'body': b'\x1f\x8b not really a gzip stream at all'}
+        transport = discovery.FixtureTransport({FEED: [step]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0))
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('gzip', summary['error'])
