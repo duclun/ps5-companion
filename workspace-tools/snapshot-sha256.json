@@ -9,7 +9,7 @@
     "scripts/ps5_download.py": "ac3d16b54a135d2b0f82c9d1a4196975923e815a0133c94a316528aa9dfcf07d",
     "scripts/ps5_homebrew.py": "97e8b9f509de0b262394715ceacef153b065797f8e05ff74aac03c4cbd214ac3",
     "scripts/ps5_pipeline.py": "69b868fd59afa1a05d4484facbef1abc5a61bb345a62f710992d38c16a79b429",
-    "scripts/README.md": "a5e40d63c271f426954fba6f13d9f704c1e8ad90770e8a9dea6d81295ff41549",
+    "scripts/README.md": "4c92788318c98b34f0b7f26889e573072c61d83cadcbbde802851ee6975f57bf",
     "scripts/test_pragmata_transfer.py": "3cf00a95a47a5c3bafa4f02f5b6f0e1fe26919d09ff4f2fa62bbe1c1cd7c5c14",
     "scripts/test_ps5_download.py": "fd623387ac6c6865d0cb11531ca893db866ef967e2f0d505890c9933c7a513cb",
     "scripts/test_ps5_homebrew.py": "826e32cf4a56ea04eab5c4fefae8dbd82e3ea2d1c29d5f3d4beb8dccd9b17b53",
@@ -17,7 +17,7 @@
     "ps5-catalog.ps1": "ee6764eb862f26913d08c1a9521c4ccdbb9565d77aeeef2c3afbde2b98b709a7",
     "scripts/ps5_blackbox_delta.py": "f069fb8c94320078b9861669632d8d4e735ba1431c777c22103362c3871e11c6",
     "scripts/ps5_catalog.py": "18c6afa19419d257c81ad90a87b58ff6f83054a8149de746c97d5f11ef991e64",
-    "scripts/ps5_local_catalog.py": "b638a373b2c85398c1deb2bb85617c1c6b11c424977f4aa14f6576d0ecae07a0",
+    "scripts/ps5_local_catalog.py": "84b7ca6b27ece7361d0bfa6213bc6edbf88b487b127215b62b54bb731a74ed40",
     "scripts/test_ps5_blackbox_delta.py": "2284f05c2f82396291715c574008b75cf2e8304cbc7ecf051a5b3075b721d1d6",
     "scripts/test_ps5_catalog.py": "fab8614d8b624bb4c54b296bfce7f0b5dc83d8fcac43c83cc60d4c7b86174362",
     "scripts/test_ps5_local_catalog.py": "57aa22f42605879e7c5e87dbeb24b5dab8a8efa5eae3ae797e86f73e517db740",
@@ -29,6 +29,8 @@
     "scripts/test_download_watchdog.py": "99ee6fd3c68a992a10ba00702f8e32e4b28f45767c3e4905e0b7e3357040eabc",
     "ps5-lock.ps1": "be32edf49b8831dc2f78508d86859a1b07f3b35f7ff2e49ec5b75f6a48459122",
     "scripts/ps5_lock.py": "c223a2bd9a2dfe62897182e38094c9dccdf1c358b9dc2b5405e4529fa5afd4be",
-    "scripts/test_ps5_lock.py": "24fd3cf00ec9a29538ae36110d98f88b10939704a033b144ba8759daa73199b0"
+    "scripts/test_ps5_lock.py": "24fd3cf00ec9a29538ae36110d98f88b10939704a033b144ba8759daa73199b0",
+    "scripts/ps5_discovery.py": "5916ab6344342bf9223bd3b88fc51aef108c20d46b6c75aae3ce05be4b404d9b",
+    "scripts/test_ps5_discovery.py": "e23f995f816af87ccaf9f9133319074fef50c3d18e2b3693c82d304a49ba8296"
   }
 }
