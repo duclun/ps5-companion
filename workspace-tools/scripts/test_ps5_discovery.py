@@ -654,6 +654,69 @@ class TestReReviewRegressions(DiscoveryCase):
         self.assertEqual(runs[-1]['status'], 'incomplete')
         self.assertEqual(summary['tombstones'], 0)
 
+    # ------------------------------------------------ pegasus adapter
+
+    def _pegasus_source(self):
+        registry = local.load_registry(self.root)
+        registry['sources'].append({
+            'id': 'pegasus-test', 'name': 'Pegasus fixture', 'enabled': True,
+            'adapter': 'pegasus-json', 'adapter_version': 1, 'schema_version': 1,
+            'policy': dict(local.POLICY_DEFAULTS, max_records=5000,
+                           max_bytes=16 * 1024 * 1024),
+            'discovery': {'version': 1, 'enabled': True,
+                          'start_url': 'https://pegasus.example.test/catalogs/dlps.json',
+                          'origins': [{'host': 'pegasus.example.test',
+                                       'path_prefix': '/catalogs/'}],
+                          'media_types': ['application/json'],
+                          'budgets': dict(local.DISCOVERY_DEFAULTS,
+                                           min_interval_seconds=0, max_retries=0),
+                          'deletion': 'tombstone-on-complete'}})
+        local.save_registry(self.root, registry)
+
+    def _pegasus_transport(self, document):
+        body = json.dumps(document).encode()
+        step = {'status': 200, 'headers': {'content-type': 'application/json'}, 'body': body}
+        return discovery.FixtureTransport(
+            {'https://pegasus.example.test/catalogs/dlps.json': [step]})
+
+    def test_pegasus_fixture_discovery_creates_candidates(self):
+        self._pegasus_source()
+        document = json.loads((Path(__file__).with_name('fixtures')
+                               / 'pegasus-dlps-trimmed.json').read_text())
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertGreater(summary['created'], 0)
+        # the trimmed fixture contains quarantined content (backports,
+        # a DLC-category conflict): deletion inference must stay off.
+        self.assertGreater(summary['rejected'], 0)
+        self.assertEqual(summary['tombstones'], 0)
+        self.assertTrue(summary['deletion_uncertain'])
+        candidates = local.load_candidates(self.root)['candidates']
+        self.assertTrue(any(c['source_id'] == 'pegasus-test' for c in candidates))
+
+    def test_pegasus_clean_document_can_complete_without_uncertainty(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Clean', 'category': 'game',
+             'description': 'Region: EUR',
+             'downloadLinks': [{'name': 'EUR 12.xx Base - Akirabox',
+                                'url': 'https://example.test/f/abc'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(summary['rejected'], 0)
+        self.assertFalse(summary['deletion_uncertain'])
+
+    def test_pegasus_schema_drift_is_refused(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 2, 'packages': []}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('schema drift', summary['error'])
+        self.assertEqual(local.load_candidates(self.root)['candidates'], [])
+
     def test_malformed_gzip_is_a_controlled_incomplete(self):
         step = {'status': 200, 'headers': {'content-type': 'application/json',
                                            'content-encoding': 'gzip'},

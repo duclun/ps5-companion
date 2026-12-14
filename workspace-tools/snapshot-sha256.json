@@ -17,7 +17,7 @@
     "ps5-catalog.ps1": "ee6764eb862f26913d08c1a9521c4ccdbb9565d77aeeef2c3afbde2b98b709a7",
     "scripts/ps5_blackbox_delta.py": "f069fb8c94320078b9861669632d8d4e735ba1431c777c22103362c3871e11c6",
     "scripts/ps5_catalog.py": "18c6afa19419d257c81ad90a87b58ff6f83054a8149de746c97d5f11ef991e64",
-    "scripts/ps5_local_catalog.py": "84b7ca6b27ece7361d0bfa6213bc6edbf88b487b127215b62b54bb731a74ed40",
+    "scripts/ps5_local_catalog.py": "9610d8c1ac950a7acd93b52440eca4c6f7f7ec630be4ba9fb88171ed3ae7e0f5",
     "scripts/test_ps5_blackbox_delta.py": "2284f05c2f82396291715c574008b75cf2e8304cbc7ecf051a5b3075b721d1d6",
     "scripts/test_ps5_catalog.py": "fab8614d8b624bb4c54b296bfce7f0b5dc83d8fcac43c83cc60d4c7b86174362",
     "scripts/test_ps5_local_catalog.py": "57aa22f42605879e7c5e87dbeb24b5dab8a8efa5eae3ae797e86f73e517db740",
@@ -30,7 +30,10 @@
     "ps5-lock.ps1": "be32edf49b8831dc2f78508d86859a1b07f3b35f7ff2e49ec5b75f6a48459122",
     "scripts/ps5_lock.py": "c223a2bd9a2dfe62897182e38094c9dccdf1c358b9dc2b5405e4529fa5afd4be",
     "scripts/test_ps5_lock.py": "24fd3cf00ec9a29538ae36110d98f88b10939704a033b144ba8759daa73199b0",
-    "scripts/ps5_discovery.py": "de8a9edf629ad448cb605c2b9bc87ecc21d76367e30b212868e45ac8d7799800",
-    "scripts/test_ps5_discovery.py": "796826ea2d28a2d4331ba49932ff0ff9403c41e4f98c4b73f818cf47d8168ec5"
+    "scripts/ps5_discovery.py": "352d982724e855b2d62b21c168c0a9243162e9059439fa04652ea176237a0f44",
+    "scripts/test_ps5_discovery.py": "195e0bfa1080d0bf43a64663fe13fe4cacf23daa2cfb47153f0ebccaa38866bd",
+    "scripts/ps5_pegasus.py": "bce69f9f2401105c413a3847dfc02dbe662b3ae66851e28f82d67b1f5daa095c",
+    "scripts/test_ps5_pegasus.py": "bf1f96c3787977985198fd173086bdbfc27057dfe71c1c0921c115c77feecbf2",
+    "scripts/fixtures/pegasus-dlps-trimmed.json": "abb8e65e13b2e1bd232231dbcdf8042614da8318a8ada36673a67a1dc34d8228"
   }
 }

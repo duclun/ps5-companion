@@ -39,7 +39,10 @@ import zlib
 from urllib.parse import urlsplit, urlunsplit
 
 import ps5_local_catalog as local
+import ps5_pegasus as pegasus
 from pragmata_transfer import TransferError, _atomic_json
+
+DISCOVERY_ADAPTERS = ('feed-json', 'pegasus-json')
 
 MAX_REDIRECTS = 5
 MAX_RUNS_KEPT = 50
@@ -437,7 +440,7 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
     source = local._source(registry, source_id)
     if not source['enabled']:
         raise TransferError(f'source {source_id} is disabled in the registry')
-    if source['adapter'] != 'feed-json':
+    if source['adapter'] not in DISCOVERY_ADAPTERS:
         raise TransferError(f'source {source_id}: adapter {source["adapter"]!r} is not a discovery adapter')
     policy = local.discovery_policy(source)
     if policy is None or not policy['enabled']:
@@ -502,12 +505,26 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
                 document = json.loads(body.decode('utf-8-sig'))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise Incomplete(f'listing page is not valid JSON at {local.redact_url(url)}') from exc
-            if not isinstance(document, dict) or not isinstance(document.get('records'), list):
-                raise Incomplete(f'listing page has no records list at {local.redact_url(url)}')
-            records = document['records']
-            next_url = document.get('next')
+            page_quarantined = 0
+            if source['adapter'] == 'pegasus-json':
+                # The Pegasus document is a single bounded page; the
+                # adapter converts packages to listing records and
+                # counts what it had to quarantine (which the caller
+                # treats as deletion-uncertainty, like any rejection).
+                try:
+                    records, quarantines = pegasus.parse_document(document)
+                except pegasus.SchemaError as exc:
+                    raise Incomplete(f'pegasus document refused: {exc}') from exc
+                page_quarantined = len(quarantines)
+                next_url = None
+            else:
+                if not isinstance(document, dict) or not isinstance(document.get('records'), list):
+                    raise Incomplete(f'listing page has no records list at {local.redact_url(url)}')
+                records = document['records']
+                next_url = document.get('next')
             if next_url is not None:
                 next_url = validate_target(next_url, policy)
+            totals['rejected'] += page_quarantined
             if dry_run:
                 for record in records:
                     try:

@@ -66,7 +66,7 @@ MANAGED = {
     'scripts/ps5_local_catalog.py': {
         'action': 'replace',
         'old': 'b638a373b2c85398c1deb2bb85617c1c6b11c424977f4aa14f6576d0ecae07a0',
-        'new': '84b7ca6b27ece7361d0bfa6213bc6edbf88b487b127215b62b54bb731a74ed40'},
+        'new': '9610d8c1ac950a7acd93b52440eca4c6f7f7ec630be4ba9fb88171ed3ae7e0f5'},
     'scripts/README.md': {
         'action': 'replace',
         'old': 'a5e40d63c271f426954fba6f13d9f704c1e8ad90770e8a9dea6d81295ff41549',
@@ -75,11 +75,11 @@ MANAGED = {
     'scripts/ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': 'de8a9edf629ad448cb605c2b9bc87ecc21d76367e30b212868e45ac8d7799800'},
+        'new': '352d982724e855b2d62b21c168c0a9243162e9059439fa04652ea176237a0f44'},
     'scripts/test_ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': '796826ea2d28a2d4331ba49932ff0ff9403c41e4f98c4b73f818cf47d8168ec5'},
+        'new': '195e0bfa1080d0bf43a64663fe13fe4cacf23daa2cfb47153f0ebccaa38866bd'},
 }
 MANIFEST = 'snapshot-sha256.json'
 
