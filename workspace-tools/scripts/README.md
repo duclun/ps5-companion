@@ -458,6 +458,22 @@ Overdrive/BlackBox/Orbit paths. State lives under
   `provenance.json`) plus `canonical.json`, the full local model
 - `current.json` / `previous.json` - hashed pointers, flipped atomically
 
+Loading a published snapshot re-hashes every file in its receipt manifest
+before trusting it (the delta readers' standard), and rollback verifies its
+target the same way before moving a pointer. Record `kind` is mapped onto
+the exported `category` (`dlc`/`update` stay supplemental downstream;
+contradictory kind/category pairs are rejected at import), and exported
+release IDs are scoped to the canonical identity so regional variants of
+one title never collide. Sizes, filenames and providers are observations,
+not identity: a corrected observation from a known source is a reviewable
+update, and the newest observation wins at publish. An identical record
+arriving from a second source adds that source to the contribution's
+origins, so a tombstone from one source cannot erase another's listing.
+Overrides publish on their own (no import candidate required); the value
+an override displaces is kept in its provenance, so clearing the override
+and publishing restores the imported value. The Python suites run in CI
+(the `python-tests` job), including the Rust CLI integration tests.
+
 ### Registry format
 
 ```json
