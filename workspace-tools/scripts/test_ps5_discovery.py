@@ -420,3 +420,172 @@ class TestEnrichment(DiscoveryCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestReviewRegressions(DiscoveryCase):
+    """Regressions for the PR #8 independent review (7 findings)."""
+
+    def set_feed_budgets(self, **budgets):
+        registry = local.load_registry(self.root)
+        for source in registry['sources']:
+            if source['id'] == 'feed-test':
+                source['discovery']['budgets'] = budgets
+        local.save_registry(self.root, registry)
+
+    def publish_seed(self, records):
+        transport = discovery.FixtureTransport({FEED: [page(records)]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0))
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'complete')
+        self.approve_all()
+        local.publish(self.root)
+
+    def test_quarantined_record_blocks_tombstones_uninterrupted_and_resumed(self):
+        good_b = record(title_id='PPSA00002', title='Second',
+                        sources=[artifact(url='https://example.test/two.zip')])
+        self.publish_seed([record(), good_b])
+        bad_b = record(title_id='PPSA00002', title='Second',
+                       sources=[artifact(url='https://example.test/two.zip', filename='../bad.zip')])
+        # Uninterrupted: B present but quarantined -> no tombstone.
+        transport = discovery.FixtureTransport({FEED: [page([record(), bad_b])]})
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'complete')
+        self.assertTrue(summary['deletion_uncertain'])
+        self.assertEqual(summary['tombstones'], 0)
+        self.assertIn('PPSA00002', self.published_titles())
+        # Resumed: page 1 quarantines B, page 2 fails, resume completes -
+        # the carried quarantine still blocks removal inference.
+        transport = discovery.FixtureTransport({
+            FEED: [page([record(), bad_b], FEED2)],
+            FEED2: [{'error': 'down'}]})
+        registry = local.load_registry(self.root)
+        for source in registry['sources']:
+            if source['id'] == 'feed-test':
+                source['discovery']['budgets']['max_retries'] = 0
+        local.save_registry(self.root, registry)
+        first = self.run_discovery(transport)
+        self.assertEqual(first['status'], 'incomplete')
+        transport.routes[FEED2] = [page([])]
+        second = self.run_discovery(transport, resume=True)
+        self.assertEqual(second['status'], 'complete')
+        self.assertTrue(second['deletion_uncertain'])
+        self.assertEqual(second['tombstones'], 0)
+        self.assertIn('PPSA00002', self.published_titles())
+
+    def test_resume_refuses_origins_changed_since_checkpoint(self):
+        transport = discovery.FixtureTransport({FEED: [page([record()], FEED2)],
+                                                  FEED2: [{'error': 'down'}]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0, max_retries=0))
+        self.assertEqual(self.run_discovery(transport)['status'], 'incomplete')
+        registry = local.load_registry(self.root)
+        for source in registry['sources']:
+            if source['id'] == 'feed-test':
+                source['discovery']['origins'] = [{'host': 'other.example.test', 'path_prefix': '/'}]
+                source['discovery']['start_url'] = 'https://other.example.test/list'
+        local.save_registry(self.root, registry)
+        calls_before = len(transport.calls)
+        with self.assertRaises(TransferError):
+            self.run_discovery(transport, resume=True)
+        self.assertEqual(len(transport.calls), calls_before)
+
+    def test_dot_segment_and_encoded_paths_are_refused(self):
+        policy = local.discovery_policy(feed_source())
+        for url in ('https://feed.example.test/allowed/../outside',
+                    'https://feed.example.test/%2e%2e/outside',
+                    'https://feed.example.test/a/./b'):
+            with self.assertRaises(TransferError):
+                discovery.validate_target(url, policy)
+        self.assertEqual(discovery.validate_target(FEED + '?a=1&b=2', policy), FEED + '?a=1&b=2')
+
+    def test_gzip_expansion_is_bounded_and_truncation_refused(self):
+        import zlib as _zlib
+        big = page([record(title='z' * 4000)])
+        big['gzip'] = True
+        transport = discovery.FixtureTransport({FEED: [big]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0,
+                                     max_response_bytes=1024))
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('per-response byte cap', summary['error'])
+        # Truncated gzip (trailer removed) never completes.
+        raw = json.dumps({'records': [record()], 'next': None}).encode()
+        compressor = _zlib.compressobj(9, _zlib.DEFLATED, 16 + _zlib.MAX_WBITS)
+        wire = compressor.compress(raw) + compressor.flush()
+        truncated = {'status': 200, 'headers': {'content-type': 'application/json',
+                                                'content-encoding': 'gzip'}, 'body': wire[:-8]}
+        transport = discovery.FixtureTransport({FEED: [truncated]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0))
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('gzip', summary['error'])
+
+    def test_cached_page_is_bounded_by_current_budgets(self):
+        transport = discovery.FixtureTransport({
+            FEED: [page([record()], None, etag='"big"'), {'status': 304, 'headers': {}, 'body': b''}]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0))
+        self.assertEqual(self.run_discovery(transport)['status'], 'complete')
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0,
+                                     max_response_bytes=32, max_total_bytes=32))
+        summary = self.run_discovery(transport)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertEqual(summary['tombstones'], 0)
+
+    def test_deadline_applies_during_streaming(self):
+        ticks = {'n': 0}
+
+        def clock():
+            return 1000.0 + ticks['n'] * 10
+
+        def slow_chunks():
+            ticks['n'] += 1
+            yield json.dumps({'records': [record()], 'next': None}).encode()
+
+        class SlowTransport:
+            def fetch(self, url, headers):
+                return {'status': 200, 'headers': {'content-type': 'application/json'},
+                        'chunks': slow_chunks()}
+
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0, max_seconds=1))
+        summary = discovery.discover(self.root, 'feed-test', transport=SlowTransport(),
+                                     clock=clock, sleeper=lambda s: None)
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('time budget', summary['error'])
+        self.assertEqual(summary['tombstones'], 0)
+
+    def test_enrichment_compares_underlying_truth_not_override(self):
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        path = self.tmp / 'seed.json'
+        path.write_text(json.dumps({'schema_version': 1, 'source_id': 'manual',
+                                    'records': [record(title='Imported A')]}))
+        local.import_file(self.root, path)
+        self.approve_all()
+        local.publish(self.root)
+        local.set_override(self.root, identity, 'title', 'Corrected B')
+        local.publish(self.root)
+        result = discovery.enrich(self.root, {'schema_version': 1, 'source_id': 'enrich-test',
+                                              'records': [{'title_id': 'PPSA00001', 'region': 'EUR',
+                                                           'fields': {'title': 'Corrected B'}}]})
+        self.assertEqual(result['resolved'], 1)
+        applied = discovery.enrich_apply(self.root)
+        self.assertEqual(len(applied['candidates']), 1)
+        self.approve_all()
+        local.publish(self.root)
+        entry = local.load_published(self.root)['entries'][0]
+        self.assertEqual(entry['fields']['title'], 'Corrected B')
+        local.clear_override(self.root, identity)
+        local.publish(self.root)
+        entry = local.load_published(self.root)['entries'][0]
+        self.assertEqual(entry['fields']['title'], 'Corrected B')
+        self.assertEqual(entry['field_provenance']['title']['source_id'], 'enrich-test')
+
+    def test_discover_status_redacts_signed_urls_but_state_keeps_exact(self):
+        signed = artifact(url='https://example.test/game.zip?token=SYNTHETICSECRET')
+        transport = discovery.FixtureTransport({
+            FEED: [page([record(sources=[signed])], FEED2)],
+            FEED2: [{'error': 'down'}]})
+        self.set_feed_budgets(**dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0, max_retries=0))
+        self.assertEqual(self.run_discovery(transport)['status'], 'incomplete')
+        status = discovery.discover_status(self.root, 'feed-test')
+        self.assertNotIn('SYNTHETICSECRET', json.dumps(status))
+        raw_checkpoint = (self.root / 'discovery' / 'feed-test' / 'checkpoint.json').read_text()
+        self.assertIn('SYNTHETICSECRET', raw_checkpoint)

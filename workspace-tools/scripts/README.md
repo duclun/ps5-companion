@@ -599,6 +599,10 @@ cancelled, or failed (budget exhaustion, a bad page, an unsupported
 media type) preserves last-good and produces **no** tombstones;
 tombstones arise only after a demonstrably complete traversal, stay
 scoped to the discovering source, and remain approval-gated candidates.
+A traversal in which any record was quarantined (present but invalid)
+also produces no tombstones: the summary reports
+`deletion_uncertain: true`, and that uncertainty is carried in the
+checkpoint across resumes.
 Dry-run validates pages and reports counts without persisting
 candidates, cache, checkpoints, or run evidence. Discovery never
 follows game-file or provider links - listing `next` URLs are the only
