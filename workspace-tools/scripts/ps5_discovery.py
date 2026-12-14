@@ -76,6 +76,13 @@ def validate_target(url, policy):
     if scheme != 'https' and not (scheme == 'http' and loopback and policy['allow_loopback_http']):
         raise TransferError(f'discovery URL must be HTTPS: {local.redact_url(url)}')
     path = parts.path or '/'
+    # Dot segments (raw or %-encoded) could escape the approved path
+    # prefix after a server normalizes them; the scope check runs on the
+    # exact path, so ambiguous traversal spellings are refused outright
+    # rather than rewritten (the query string is never touched).
+    segments = path.split('/')
+    if any(segment in ('.', '..') for segment in segments) or '%2e' in path.lower():
+        raise TransferError(f'discovery URL path is ambiguous: {local.redact_url(url)}')
     for origin in policy['origins']:
         if origin['host'].lower() == host and path.startswith(origin.get('path_prefix', '/')):
             return urlunsplit((scheme, parts.netloc.lower(), path, parts.query, ''))
@@ -161,15 +168,21 @@ def _cache_paths(root, source_id, url):
     return cache / f'{key}.json', cache / f'{key}.body'
 
 
-def _load_cache(root, source_id, url):
+def _load_cache(root, source_id, url, response_cap):
+    """Load a cached page, bounded by the CURRENT policy's response cap:
+    a page cached under looser limits is never read or parsed unbounded.
+    Returns (meta, body), the string 'oversized', or None."""
     meta_path, body_path = _cache_paths(root, source_id, url)
     if not meta_path.exists() or not body_path.exists():
         return None
     try:
         meta = local._load_json(meta_path, 64 * 1024)
-        body = body_path.read_bytes()
+        with body_path.open('rb') as handle:
+            body = handle.read(response_cap + 1)
     except (OSError, TransferError, ValueError):
         return None
+    if len(body) > response_cap:
+        return 'oversized'
     if hashlib.sha256(body).hexdigest() != meta.get('sha256'):
         return None
     return meta, body
@@ -243,17 +256,21 @@ class _Budget:
         self.total_bytes = 0
         self.last_request_at = {}
 
+    def check_deadline(self):
+        if self.clock() - self.started > self.limits['max_seconds']:
+            raise Incomplete(f"time budget exhausted ({self.limits['max_seconds']}s)")
+
     def before_request(self, host, sleeper):
         if self.requests >= self.limits['max_requests']:
             raise Incomplete(f"request budget exhausted ({self.limits['max_requests']})")
-        if self.clock() - self.started > self.limits['max_seconds']:
-            raise Incomplete(f"time budget exhausted ({self.limits['max_seconds']}s)")
+        self.check_deadline()
         interval = self.limits['min_interval_seconds']
         last = self.last_request_at.get(host)
         if last is not None:
             wait = interval - (self.clock() - last)
             if wait > 0:
                 self.sleeper(wait)
+        self.check_deadline()
         self.last_request_at[host] = self.clock()
         self.requests += 1
 
@@ -264,23 +281,52 @@ class _Budget:
 
 
 def _read_body(response, budget, response_cap, cancel):
-    """Read a response body, accounting decompressed bytes against the
-    per-response cap and the run total, checking cancellation per chunk."""
-    encoding = response['headers'].get('content-encoding', '').lower()
-    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS) if 'gzip' in encoding else None
+    """Read a response body with bounded decompression: output is
+    produced in slices no larger than the remaining response cap (plus a
+    one-byte sentinel that proves overflow), accounted incrementally
+    against the run total, and the run deadline and cancellation are
+    checked per chunk. A gzip stream that does not terminate cleanly
+    (truncated trailer) is refused, never treated as a complete page."""
+    encoding = response['headers'].get('content-encoding', '').lower().strip()
+    if encoding in ('', 'identity'):
+        decompressor = None
+    elif encoding == 'gzip':
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    else:
+        raise Incomplete(f'unsupported content-encoding {encoding!r}')
     out = bytearray()
+
+    def accept(data):
+        if not data:
+            return
+        out.extend(data)
+        if len(out) > response_cap:
+            raise Incomplete(f'response exceeds the per-response byte cap ({response_cap})')
+        budget.add_bytes(len(data))
+
     for chunk in response['chunks']:
         cancel()
-        data = decompressor.decompress(chunk) if decompressor else chunk
-        if data:
-            out.extend(data)
-            if len(out) > response_cap:
-                raise Incomplete(f'response exceeds the per-response byte cap ({response_cap})')
-            budget.add_bytes(len(data))
+        budget.check_deadline()
+        if decompressor is None:
+            offset = 0
+            while offset < len(chunk):
+                piece = chunk[offset:offset + (response_cap - len(out) + 1)]
+                offset += len(piece)
+                accept(piece)
+        else:
+            pending = chunk
+            while pending:
+                room = response_cap - len(out) + 1
+                produced = decompressor.decompress(pending, room)
+                accept(produced)
+                pending = decompressor.unconsumed_tail
+                if not produced and not pending:
+                    break
     if decompressor is not None:
-        tail = decompressor.flush()
-        out.extend(tail)
-        budget.add_bytes(len(tail))
+        accept(decompressor.flush(response_cap - len(out) + 1))
+        if not decompressor.eof:
+            raise Incomplete('truncated gzip stream')
+    budget.check_deadline()
     return bytes(out)
 
 
@@ -290,7 +336,9 @@ def _fetch_page(url, policy, budget, transport, cache, cancel, sleeper):
     (status, headers, body_bytes); body is None on a 304 cache hit, with
     the cached body returned instead."""
     budgets = policy['budgets']
-    current = url
+    # The initial URL is validated like every hop: a resumed checkpoint
+    # URL is not trusted just because an earlier policy allowed it.
+    current = validate_target(url, policy)
     for _hop in range(MAX_REDIRECTS + 1):
         cancel()
         host = (urlsplit(current).hostname or '').lower()
@@ -368,16 +416,22 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
     checkpoint_path = state / 'checkpoint.json'
     checkpoint = _load_json_state(checkpoint_path, None) if resume else None
     run_id = 'run-' + hashlib.sha256(f'{source_id}:{local.now()}:{os.getpid()}'.encode()).hexdigest()[:16]
+    policy_hash = hashlib.sha256(json.dumps(policy, sort_keys=True, default=str).encode()).hexdigest()
+    carried_rejected = 0
     if checkpoint and checkpoint.get('next_url'):
-        url = checkpoint['next_url']
+        # A checkpoint is only as trustworthy as the CURRENT policy: the
+        # resumed URL must still fall inside the approved origins, or the
+        # resume is refused before any transport call happens.
+        url = validate_target(checkpoint['next_url'], policy)
         accumulated = checkpoint.get('records', [])
         pages_done = checkpoint.get('pages_done', 0)
         resumed_from = checkpoint.get('run_id')
+        carried_rejected = checkpoint.get('rejected', 0)
     else:
         url = validate_target(policy['start_url'], policy)
         accumulated, pages_done, resumed_from = [], 0, None
     budget = _Budget(policy['budgets'], clock, sleeper)
-    totals = {'created': 0, 'unchanged': 0, 'rejected': 0, 'observations': 0, 'tombstones': 0}
+    totals = {'created': 0, 'unchanged': 0, 'rejected': carried_rejected, 'observations': 0, 'tombstones': 0}
     cache = {}
     status, error = 'complete', None
     try:
@@ -385,10 +439,17 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
             cancel()
             if pages_done >= policy['budgets']['max_pages']:
                 raise Incomplete(f"page budget exhausted ({policy['budgets']['max_pages']})")
-            cached = _load_cache(root, source_id, url)
+            cached = _load_cache(root, source_id, url, policy['budgets']['max_response_bytes'])
+            if cached == 'oversized':
+                raise Incomplete('cached page exceeds the current response budget; refusing to parse it')
             if cached:
                 cache[url] = cached
             code, headers, body = _fetch_page(url, policy, budget, transport, cache, cancel, sleeper)
+            if code == 304:
+                # Reused bytes are processed bytes: they count against the
+                # run total even though no network bytes were spent, so a
+                # chain of cached pages cannot bypass the budget.
+                budget.add_bytes(len(body))
             if code == 200 and not dry_run:
                 _save_cache(root, source_id, url, headers, body)
             media = headers.get('content-type', '').split(';')[0].strip().lower() if code == 200 else 'application/json'
@@ -426,14 +487,25 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
                 pages_done += 1
                 # The checkpoint advances only now: this page's candidates
                 # and evidence are persisted, so a crash resumes after it.
+                # The quarantine count and policy hash travel with it, so
+                # deletion uncertainty and policy drift survive a resume.
                 _atomic_json(checkpoint_path, {'run_id': run_id, 'next_url': next_url,
                                                'pages_done': pages_done, 'records': accumulated,
+                                               'rejected': totals['rejected'],
+                                               'policy_hash': policy_hash,
                                                'status': 'running', 'updated_at': local.now()})
             if dry_run:
                 pages_done += 1
             url = next_url
         if not dry_run and url is None:
-            if policy['deletion'] == 'tombstone-on-complete' and accumulated:
+            budget.check_deadline()
+            if totals['rejected']:
+                # A quarantined record was PRESENT but invalid: its
+                # absence from the valid set proves nothing about
+                # deletion, so removal inference is off for this run.
+                error = (f"deletion completeness uncertain: {totals['rejected']} record(s) "
+                         'were quarantined during this traversal; tombstones skipped')
+            elif policy['deletion'] == 'tombstone-on-complete' and accumulated:
                 with local.LocalLock(root):
                     final_raw = json.dumps({'records': accumulated}, ensure_ascii=True,
                                            sort_keys=True).encode()
@@ -453,15 +525,35 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
         status, error = 'failed', str(exc)
     summary = {'source_id': source_id, 'run_id': run_id, 'status': status, 'dry_run': dry_run,
                'resumed_from': resumed_from, 'pages': pages_done, 'requests': budget.requests,
-               'bytes': budget.total_bytes, **totals, 'error': error,
-               'finished_at': local.now()}
+               'bytes': budget.total_bytes, **totals,
+               'deletion_uncertain': bool(totals['rejected']) and status == 'complete',
+               'error': error, 'finished_at': local.now()}
     if not dry_run:
         _append_run(root, source_id, summary)
         if status != 'complete' and checkpoint_path.exists():
             saved = _load_json_state(checkpoint_path, {})
             saved['status'] = status
             _atomic_json(checkpoint_path, saved)
-    return summary
+    # Stored evidence keeps exact values; the returned (printed) summary
+    # goes through the shared redaction like every other public report.
+    return _redact_deep(summary)
+
+
+def _redact_deep(value):
+    """Redact secret-looking URL parameters in any string that parses as
+    an HTTP(S) URL, anywhere in a status structure. Internal state files
+    keep exact URLs (they are identity); only this public output path
+    redacts, using the same shared rules as the Phase 1 reports."""
+    if isinstance(value, str):
+        parts = urlsplit(value)
+        if parts.scheme in ('http', 'https') and parts.netloc:
+            return local.redact_url(value)
+        return value
+    if isinstance(value, list):
+        return [_redact_deep(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_deep(item) for key, item in value.items()}
+    return value
 
 
 def discover_status(root, source_id=None):
@@ -474,7 +566,7 @@ def discover_status(root, source_id=None):
         report[sid] = {'checkpoint': _load_json_state(state / 'checkpoint.json', None),
                        'runs': _load_json_state(state / 'runs.json', [])[-5:],
                        'cancel_requested': (state / 'cancel.flag').exists()}
-    return report
+    return _redact_deep(report)
 
 
 def request_cancel(root, source_id):
@@ -565,11 +657,15 @@ def enrich(root, document, source_id=None):
         counts[{'resolved': 'resolved', 'name_match': 'name_match'}.get(status, status)] += 1
         entry = next((e for e in entries if identity and local.identity_key(e['identity']) == local.identity_key(identity)), None)
         for field, value in fields.items():
+            # Compare against the underlying imported truth, never the
+            # visible (possibly overridden) value: equality with a
+            # display override is still a real underlying change.
+            present, underlying = local._underlying_field(entry, field) if entry else (False, None)
             evidence = {'evidence_id': '', 'source_id': sid, 'identity': identity,
                         'name': name if isinstance(name, str) else None,
                         'title_id': title_id if isinstance(title_id, str) else None,
                         'field': field, 'value': value,
-                        'current': entry['fields'].get(field) if entry else None,
+                        'current': underlying if present else None,
                         'status': 'pending' if status == 'resolved' else status,
                         'created_at': local.now(), 'applied_batch': None}
             evidence['evidence_id'] = 'ev-' + hashlib.sha256(json.dumps(
@@ -603,7 +699,8 @@ def enrich_apply(root):
         if entry is None:
             evidence['status'] = 'unmatched'
             continue
-        if entry['fields'].get(evidence['field']) == evidence['value']:
+        present, underlying = local._underlying_field(entry, evidence['field'])
+        if present and underlying == evidence['value']:
             evidence['status'] = 'agree'
             continue
         by_identity.setdefault((evidence['source_id'], local.identity_key(evidence['identity'])), []).append(evidence)
