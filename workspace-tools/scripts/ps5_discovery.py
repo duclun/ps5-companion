@@ -1,0 +1,639 @@
+"""Phase 2A discovery and enrichment for the independent local catalog
+(issue #7).
+
+Bounded, policy-driven discovery over approved HTTPS origins feeding the
+Phase 1 candidate inbox, plus an offline enrichment seam. Nothing here
+approves, publishes, downloads artifacts, or follows game-file/provider
+links: discovery produces reviewable candidates and run evidence only,
+and a traversal that did not demonstrably complete (budget exhaustion,
+cancellation, a failed page, a truncated listing) never produces
+tombstones.
+
+Per-source state lives under the local catalog root:
+  discovery/<source-id>/checkpoint.json  durable resume point, advanced
+                   only after a page's candidates/evidence persist
+  discovery/<source-id>/cache/           conditional-request cache
+                   (ETag/Last-Modified validators + exact body hashes)
+  discovery/<source-id>/records.json     stable source-record-ID multimap
+  discovery/<source-id>/runs.json        bounded run evidence (last 50)
+  discovery/<source-id>/cancel.flag      cooperative cancellation request
+  enrichment.json  field-level enrichment evidence awaiting review/apply
+
+Transports are injectable: HttpTransport is the live one (never used by
+the test suite against the network), FixtureTransport replays scripted
+responses so the full runner - budgets, retries, redirects, caching,
+checkpoints - is exercised offline.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import time
+import urllib.error
+import urllib.request
+import zlib
+from urllib.parse import urlsplit, urlunsplit
+
+import ps5_local_catalog as local
+from pragmata_transfer import TransferError, _atomic_json
+
+MAX_REDIRECTS = 5
+MAX_RUNS_KEPT = 50
+MAX_RECORD_IDS = 10000
+
+
+class Cancelled(TransferError):
+    """Cooperative cancellation: the run stops resumable, never complete."""
+
+
+class Incomplete(TransferError):
+    """The traversal stopped early (budget/failure); resumable, and never
+    a basis for tombstones."""
+
+
+# ------------------------------------------------------------------ URLs
+
+def validate_target(url, policy):
+    """Validate a discovery URL against the source policy origins.
+
+    HTTPS only (loopback HTTP when the policy explicitly allows it for
+    local test servers), no credentials, no fragment, host and path must
+    fall inside one approved origin. Path and query are preserved exactly.
+    """
+    if not isinstance(url, str) or len(url) > local.POLICY_CAPS['max_url_length']:
+        raise TransferError('discovery URL must be a bounded string')
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        raise TransferError('discovery URL must not carry credentials')
+    if parts.fragment:
+        raise TransferError('discovery URL must not carry a fragment')
+    host = (parts.hostname or '').lower()
+    scheme = parts.scheme.lower()
+    loopback = host in ('localhost', '127.0.0.1', '::1')
+    if scheme != 'https' and not (scheme == 'http' and loopback and policy['allow_loopback_http']):
+        raise TransferError(f'discovery URL must be HTTPS: {local.redact_url(url)}')
+    path = parts.path or '/'
+    for origin in policy['origins']:
+        if origin['host'].lower() == host and path.startswith(origin.get('path_prefix', '/')):
+            return urlunsplit((scheme, parts.netloc.lower(), path, parts.query, ''))
+    raise TransferError(f'discovery URL is outside the approved origins: {local.redact_url(url)}')
+
+
+# ------------------------------------------------------------- transports
+
+class FixtureTransport:
+    """Scripted offline transport. routes maps a URL to a list of steps;
+    each step is {'status', 'headers', 'body' (bytes or chunk list),
+    'gzip': bool} or {'error': 'message'} to raise a transport failure.
+    Steps are consumed in order; the last one repeats."""
+
+    def __init__(self, routes):
+        self.routes = {url: list(steps) for url, steps in routes.items()}
+        self.calls = []
+
+    def fetch(self, url, headers):
+        self.calls.append((url, dict(headers)))
+        steps = self.routes.get(url)
+        if not steps:
+            raise OSError(f'fixture transport has no route for {url}')
+        step = steps.pop(0) if len(steps) > 1 else steps[0]
+        if 'error' in step:
+            raise OSError(step['error'])
+        body = step.get('body', b'')
+        chunks = body if isinstance(body, list) else [body]
+        if step.get('gzip'):
+            compressor = zlib.compressobj(9, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+            wire = b''.join(compressor.compress(c) for c in chunks) + compressor.flush()
+            chunks = [wire]
+        response_headers = {str(k).lower(): str(v) for k, v in step.get('headers', {}).items()}
+        if step.get('gzip'):
+            response_headers.setdefault('content-encoding', 'gzip')
+        return {'status': step.get('status', 200), 'headers': response_headers, 'chunks': iter(chunks)}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class HttpTransport:
+    """Live transport: one raw request, no redirect following (the runner
+    re-validates every hop), streamed body chunks."""
+
+    def __init__(self, timeout=15):
+        self.timeout = timeout
+        self.opener = urllib.request.build_opener(_NoRedirect)
+
+    def fetch(self, url, headers):
+        request = urllib.request.Request(url, headers={'User-Agent': 'ps5-companion-discovery/1', **headers})
+        try:
+            response = self.opener.open(request, timeout=self.timeout)
+            status = response.status
+        except urllib.error.HTTPError as exc:
+            response, status = exc, exc.code
+        response_headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+
+        def chunks():
+            while True:
+                block = response.read(65536)
+                if not block:
+                    break
+                yield block
+
+        return {'status': status, 'headers': response_headers, 'chunks': chunks()}
+
+
+# ----------------------------------------------------------------- cache
+
+def _state_dir(root, source_id):
+    path = local._root(root) / 'discovery' / source_id
+    if path.is_symlink():
+        raise TransferError('linked discovery state directory refused')
+    return path
+
+
+def _cache_paths(root, source_id, url):
+    key = hashlib.sha256(url.encode()).hexdigest()
+    cache = _state_dir(root, source_id) / 'cache'
+    return cache / f'{key}.json', cache / f'{key}.body'
+
+
+def _load_cache(root, source_id, url):
+    meta_path, body_path = _cache_paths(root, source_id, url)
+    if not meta_path.exists() or not body_path.exists():
+        return None
+    try:
+        meta = local._load_json(meta_path, 64 * 1024)
+        body = body_path.read_bytes()
+    except (OSError, TransferError, ValueError):
+        return None
+    if hashlib.sha256(body).hexdigest() != meta.get('sha256'):
+        return None
+    return meta, body
+
+
+def _save_cache(root, source_id, url, headers, body):
+    meta_path, body_path = _cache_paths(root, source_id, url)
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    stage = body_path.with_suffix('.tmp')
+    stage.write_bytes(body)
+    os.replace(stage, body_path)
+    _atomic_json(meta_path, {'url': url, 'etag': headers.get('etag'),
+                             'last_modified': headers.get('last-modified'),
+                             'sha256': hashlib.sha256(body).hexdigest(),
+                             'stored_at': local.now()})
+
+
+# --------------------------------------------------------- run bookkeeping
+
+def _load_json_state(path, default):
+    if not path.exists():
+        return default
+    return local._load_json(path, 64 * 1024 * 1024, default)
+
+
+def _append_run(root, source_id, record):
+    path = _state_dir(root, source_id) / 'runs.json'
+    runs = _load_json_state(path, [])
+    runs.append(record)
+    _atomic_json(path, runs[-MAX_RUNS_KEPT:])
+
+
+def _update_multimap(root, source_id, records, source, run_id):
+    path = _state_dir(root, source_id) / 'records.json'
+    multimap = _load_json_state(path, {})
+    for record in records:
+        raw_id = record.get('id')
+        if isinstance(raw_id, str) and raw_id and len(raw_id) <= 200:
+            key = raw_id
+        else:
+            canonical = json.dumps(record, ensure_ascii=True, sort_keys=True)
+            key = 'sha256:' + hashlib.sha256(canonical.encode()).hexdigest()
+        slot = multimap.setdefault(key, {'identities': [], 'content_hashes': [], 'last_run': run_id})
+        canonical = json.dumps(record, ensure_ascii=True, sort_keys=True)
+        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        if digest not in slot['content_hashes']:
+            slot['content_hashes'].append(digest)
+        try:
+            identity, _fields, _contributions = local.normalize_record(
+                record, source, 'sha256:' + digest, local.now())
+            ikey = local.identity_key(identity)
+            if ikey not in slot['identities']:
+                slot['identities'].append(ikey)
+        except (TransferError, ValueError, TypeError):
+            pass
+        slot['last_run'] = run_id
+    while len(multimap) > MAX_RECORD_IDS:
+        multimap.pop(next(iter(multimap)))
+    _atomic_json(path, multimap)
+
+
+# ----------------------------------------------------------------- runner
+
+class _Budget:
+    def __init__(self, budgets, clock, sleeper):
+        self.limits = budgets
+        self.clock = clock
+        self.sleeper = sleeper
+        self.started = clock()
+        self.requests = 0
+        self.total_bytes = 0
+        self.last_request_at = {}
+
+    def before_request(self, host, sleeper):
+        if self.requests >= self.limits['max_requests']:
+            raise Incomplete(f"request budget exhausted ({self.limits['max_requests']})")
+        if self.clock() - self.started > self.limits['max_seconds']:
+            raise Incomplete(f"time budget exhausted ({self.limits['max_seconds']}s)")
+        interval = self.limits['min_interval_seconds']
+        last = self.last_request_at.get(host)
+        if last is not None:
+            wait = interval - (self.clock() - last)
+            if wait > 0:
+                self.sleeper(wait)
+        self.last_request_at[host] = self.clock()
+        self.requests += 1
+
+    def add_bytes(self, count):
+        self.total_bytes += count
+        if self.total_bytes > self.limits['max_total_bytes']:
+            raise Incomplete(f"total byte budget exhausted ({self.limits['max_total_bytes']})")
+
+
+def _read_body(response, budget, response_cap, cancel):
+    """Read a response body, accounting decompressed bytes against the
+    per-response cap and the run total, checking cancellation per chunk."""
+    encoding = response['headers'].get('content-encoding', '').lower()
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS) if 'gzip' in encoding else None
+    out = bytearray()
+    for chunk in response['chunks']:
+        cancel()
+        data = decompressor.decompress(chunk) if decompressor else chunk
+        if data:
+            out.extend(data)
+            if len(out) > response_cap:
+                raise Incomplete(f'response exceeds the per-response byte cap ({response_cap})')
+            budget.add_bytes(len(data))
+    if decompressor is not None:
+        tail = decompressor.flush()
+        out.extend(tail)
+        budget.add_bytes(len(tail))
+    return bytes(out)
+
+
+def _fetch_page(url, policy, budget, transport, cache, cancel, sleeper):
+    """Fetch one listing page with rate limits, retries, redirect
+    re-validation and conditional-request support. Returns
+    (status, headers, body_bytes); body is None on a 304 cache hit, with
+    the cached body returned instead."""
+    budgets = policy['budgets']
+    current = url
+    for _hop in range(MAX_REDIRECTS + 1):
+        cancel()
+        host = (urlsplit(current).hostname or '').lower()
+        headers = {}
+        cached = cache.get(current)
+        if cached:
+            meta, _body = cached
+            if meta.get('etag'):
+                headers['If-None-Match'] = meta['etag']
+            if meta.get('last_modified'):
+                headers['If-Modified-Since'] = meta['last_modified']
+        attempt = 0
+        while True:
+            budget.before_request(host, sleeper)
+            try:
+                response = transport.fetch(current, headers)
+            except (OSError, http.client.HTTPException) as exc:
+                if attempt < budgets['max_retries']:
+                    attempt += 1
+                    sleeper(min(2 ** attempt, 8))
+                    continue
+                raise Incomplete(f'fetch failed for {local.redact_url(current)}: {exc}') from exc
+            if response['status'] >= 500 and attempt < budgets['max_retries']:
+                attempt += 1
+                sleeper(min(2 ** attempt, 8))
+                continue
+            break
+        status = response['status']
+        if status in (301, 302, 303, 307, 308):
+            location = response['headers'].get('location')
+            if not location:
+                raise Incomplete(f'redirect without a Location from {local.redact_url(current)}')
+            from urllib.parse import urljoin
+            current = validate_target(urljoin(current, location), policy)
+            continue
+        if status == 304:
+            if not cached:
+                raise Incomplete(f'304 for {local.redact_url(current)} without a cached body')
+            return 304, cached[0], cached[1]
+        if status != 200:
+            raise Incomplete(f'HTTP {status} for {local.redact_url(current)}')
+        body = _read_body(response, budget, budgets['max_response_bytes'], cancel)
+        return 200, response['headers'], body
+    raise Incomplete('redirect limit exceeded')
+
+
+def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
+             clock=time.monotonic, sleeper=time.sleep, cancel_check=None):
+    """Run one bounded discovery traversal for a source.
+
+    Returns a per-source summary. Precondition failures (unknown/disabled
+    source, discovery not enabled) raise; traversal failures are reported
+    in the summary with a resumable checkpoint and never touch published
+    data or produce tombstones."""
+    root = local._root(root)
+    registry = local.load_registry(root)
+    source = local._source(registry, source_id)
+    if not source['enabled']:
+        raise TransferError(f'source {source_id} is disabled in the registry')
+    if source['adapter'] != 'feed-json':
+        raise TransferError(f'source {source_id}: adapter {source["adapter"]!r} is not a discovery adapter')
+    policy = local.discovery_policy(source)
+    if policy is None or not policy['enabled']:
+        raise TransferError(f'source {source_id}: discovery is not enabled in its policy')
+    transport = transport or HttpTransport()
+    state = _state_dir(root, source_id)
+    state.mkdir(parents=True, exist_ok=True)
+    cancel_flag = state / 'cancel.flag'
+    cancel_flag.unlink(missing_ok=True)  # a fresh run supersedes an old request
+
+    def cancel():
+        if (cancel_check and cancel_check()) or cancel_flag.exists():
+            raise Cancelled('discovery cancelled')
+
+    checkpoint_path = state / 'checkpoint.json'
+    checkpoint = _load_json_state(checkpoint_path, None) if resume else None
+    run_id = 'run-' + hashlib.sha256(f'{source_id}:{local.now()}:{os.getpid()}'.encode()).hexdigest()[:16]
+    if checkpoint and checkpoint.get('next_url'):
+        url = checkpoint['next_url']
+        accumulated = checkpoint.get('records', [])
+        pages_done = checkpoint.get('pages_done', 0)
+        resumed_from = checkpoint.get('run_id')
+    else:
+        url = validate_target(policy['start_url'], policy)
+        accumulated, pages_done, resumed_from = [], 0, None
+    budget = _Budget(policy['budgets'], clock, sleeper)
+    totals = {'created': 0, 'unchanged': 0, 'rejected': 0, 'observations': 0, 'tombstones': 0}
+    cache = {}
+    status, error = 'complete', None
+    try:
+        while url is not None:
+            cancel()
+            if pages_done >= policy['budgets']['max_pages']:
+                raise Incomplete(f"page budget exhausted ({policy['budgets']['max_pages']})")
+            cached = _load_cache(root, source_id, url)
+            if cached:
+                cache[url] = cached
+            code, headers, body = _fetch_page(url, policy, budget, transport, cache, cancel, sleeper)
+            if code == 200 and not dry_run:
+                _save_cache(root, source_id, url, headers, body)
+            media = headers.get('content-type', '').split(';')[0].strip().lower() if code == 200 else 'application/json'
+            if code == 200 and media not in policy['media_types']:
+                raise Incomplete(f'unsupported media type {media!r} at {local.redact_url(url)}')
+            try:
+                document = json.loads(body.decode('utf-8-sig'))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise Incomplete(f'listing page is not valid JSON at {local.redact_url(url)}') from exc
+            if not isinstance(document, dict) or not isinstance(document.get('records'), list):
+                raise Incomplete(f'listing page has no records list at {local.redact_url(url)}')
+            records = document['records']
+            next_url = document.get('next')
+            if next_url is not None:
+                next_url = validate_target(next_url, policy)
+            if dry_run:
+                for record in records:
+                    try:
+                        local.normalize_record(record, source, 'sha256:dry-run', local.now())
+                        totals['unchanged'] += 1
+                    except (TransferError, ValueError, TypeError):
+                        totals['rejected'] += 1
+            else:
+                if records:
+                    with local.LocalLock(root):
+                        result = local.import_document(
+                            root, {'schema_version': local.SCHEMA_VERSION, 'source_id': source_id,
+                                   'records': records}, body, source_id=source_id)
+                    totals['created'] += len(result['created'])
+                    totals['unchanged'] += result['unchanged']
+                    totals['rejected'] += len(result['rejected'])
+                    totals['observations'] += result['observations']
+                    _update_multimap(root, source_id, records, source, run_id)
+                accumulated.extend(records)
+                pages_done += 1
+                # The checkpoint advances only now: this page's candidates
+                # and evidence are persisted, so a crash resumes after it.
+                _atomic_json(checkpoint_path, {'run_id': run_id, 'next_url': next_url,
+                                               'pages_done': pages_done, 'records': accumulated,
+                                               'status': 'running', 'updated_at': local.now()})
+            if dry_run:
+                pages_done += 1
+            url = next_url
+        if not dry_run and url is None:
+            if policy['deletion'] == 'tombstone-on-complete' and accumulated:
+                with local.LocalLock(root):
+                    final_raw = json.dumps({'records': accumulated}, ensure_ascii=True,
+                                           sort_keys=True).encode()
+                    final = local.import_document(
+                        root, {'schema_version': local.SCHEMA_VERSION, 'source_id': source_id,
+                               'records': accumulated, 'complete': True}, final_raw,
+                        source_id=source_id)
+                totals['tombstones'] += len(final['tombstones'])
+            elif policy['deletion'] == 'tombstone-on-complete':
+                error = 'traversal completed with no records; tombstones skipped'
+            checkpoint_path.unlink(missing_ok=True)
+    except Cancelled as exc:
+        status, error = 'cancelled', str(exc)
+    except Incomplete as exc:
+        status, error = 'incomplete', str(exc)
+    except TransferError as exc:
+        status, error = 'failed', str(exc)
+    summary = {'source_id': source_id, 'run_id': run_id, 'status': status, 'dry_run': dry_run,
+               'resumed_from': resumed_from, 'pages': pages_done, 'requests': budget.requests,
+               'bytes': budget.total_bytes, **totals, 'error': error,
+               'finished_at': local.now()}
+    if not dry_run:
+        _append_run(root, source_id, summary)
+        if status != 'complete' and checkpoint_path.exists():
+            saved = _load_json_state(checkpoint_path, {})
+            saved['status'] = status
+            _atomic_json(checkpoint_path, saved)
+    return summary
+
+
+def discover_status(root, source_id=None):
+    root = local._root(root)
+    registry = local.load_registry(root)
+    ids = [source_id] if source_id else [s['id'] for s in registry['sources'] if s.get('discovery')]
+    report = {}
+    for sid in ids:
+        state = _state_dir(root, sid)
+        report[sid] = {'checkpoint': _load_json_state(state / 'checkpoint.json', None),
+                       'runs': _load_json_state(state / 'runs.json', [])[-5:],
+                       'cancel_requested': (state / 'cancel.flag').exists()}
+    return report
+
+
+def request_cancel(root, source_id):
+    state = _state_dir(root, source_id)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / 'cancel.flag').write_text(local.now())
+    return {'source_id': source_id, 'cancel_requested': True}
+
+
+def clear_cancel(root, source_id):
+    (_state_dir(root, source_id) / 'cancel.flag').unlink(missing_ok=True)
+
+
+# -------------------------------------------------------------- enrichment
+
+def load_enrichment(root):
+    path = local._root(root) / 'enrichment.json'
+    if not path.exists():
+        return {'schema_version': local.SCHEMA_VERSION, 'evidence': []}
+    return local._load_json(path, 16 * 1024 * 1024)
+
+
+def save_enrichment(root, document):
+    _atomic_json(local._root(root) / 'enrichment.json', document)
+
+
+def _normalized_name(value):
+    return ' '.join(str(value).casefold().split())
+
+
+def enrich(root, document, source_id=None):
+    """Record field-level enrichment evidence from an offline document.
+
+    Resolution rules are deliberately conservative: an entry carrying a
+    title ID resolves to a published identity only when it matches
+    exactly one (region/kind narrow it when present). A name-only entry
+    is recorded as a name-match hint and is NEVER equated with a title
+    ID, even when exactly one published title bears that name - a human
+    or a later ID-bearing record must make that link. Nothing here
+    changes the catalog; enrich_apply turns resolved, differing evidence
+    into ordinary review candidates."""
+    root = local._root(root)
+    if not isinstance(document, dict) or document.get('schema_version') != local.SCHEMA_VERSION:
+        raise TransferError('unsupported enrichment schema_version')
+    sid = source_id or document.get('source_id')
+    registry = local.load_registry(root)
+    source = local._source(registry, sid)
+    if not source['enabled']:
+        raise TransferError(f'source {sid} is disabled in the registry')
+    if source['adapter'] != 'enrichment-json':
+        raise TransferError(f'source {sid}: adapter {source["adapter"]!r} is not an enrichment adapter')
+    records = document.get('records')
+    if not isinstance(records, list) or not records or len(records) > 1000:
+        raise TransferError('enrichment records must be a non-empty list of at most 1000')
+    published = local.load_published(root)
+    entries = published['entries'] if published else []
+    store = load_enrichment(root)
+    created, counts = [], {'resolved': 0, 'name_match': 0, 'ambiguous': 0, 'unmatched': 0}
+    for record in records:
+        if not isinstance(record, dict):
+            raise TransferError('enrichment record must be an object')
+        local._reject_secrets(record, 'enrichment record')
+        fields = record.get('fields')
+        if not isinstance(fields, dict) or not fields:
+            raise TransferError('enrichment record must carry a non-empty fields object')
+        for field, value in fields.items():
+            if field not in local.OVERRIDE_FIELDS:
+                raise TransferError(f'enrichment field {field!r} is not enrichable')
+            local._validate_metadata_value(field, value)
+        title_id = record.get('title_id')
+        name = record.get('name')
+        identity, status = None, None
+        if isinstance(title_id, str) and title_id:
+            matches = [e for e in entries if e['identity']['title_id'] == title_id
+                       and (not record.get('region') or e['identity']['region'] == record['region'])
+                       and (not record.get('kind') or e['identity']['kind'] == record['kind'])]
+            if len(matches) == 1:
+                identity, status = matches[0]['identity'], 'resolved'
+            elif len(matches) > 1:
+                status = 'ambiguous'
+            else:
+                status = 'unmatched'
+        elif isinstance(name, str) and name:
+            status = 'name_match'
+            matches = [e for e in entries if _normalized_name(e['fields'].get('title', '')) == _normalized_name(name)]
+        else:
+            raise TransferError('enrichment record must carry a title_id or a name')
+        counts[{'resolved': 'resolved', 'name_match': 'name_match'}.get(status, status)] += 1
+        entry = next((e for e in entries if identity and local.identity_key(e['identity']) == local.identity_key(identity)), None)
+        for field, value in fields.items():
+            evidence = {'evidence_id': '', 'source_id': sid, 'identity': identity,
+                        'name': name if isinstance(name, str) else None,
+                        'title_id': title_id if isinstance(title_id, str) else None,
+                        'field': field, 'value': value,
+                        'current': entry['fields'].get(field) if entry else None,
+                        'status': 'pending' if status == 'resolved' else status,
+                        'created_at': local.now(), 'applied_batch': None}
+            evidence['evidence_id'] = 'ev-' + hashlib.sha256(json.dumps(
+                {k: evidence[k] for k in ('source_id', 'identity', 'name', 'field', 'value')},
+                ensure_ascii=True, sort_keys=True, default=str).encode()).hexdigest()[:20]
+            if evidence['evidence_id'] not in {e['evidence_id'] for e in store['evidence']}:
+                store['evidence'].append(evidence)
+                created.append(evidence['evidence_id'])
+    save_enrichment(root, store)
+    return {'source_id': sid, 'created': created, **counts}
+
+
+def enrich_apply(root):
+    """Turn resolved, still-differing enrichment evidence into ordinary
+    candidates in the Phase 1 inbox. Enrichment carries no artifact
+    sources, so its candidates are fields-only updates (contributions
+    untouched) with the enrichment source as provenance. Name-match,
+    ambiguous and unmatched evidence never applies. Manual overrides are
+    untouched: publish still applies them last."""
+    root = local._root(root)
+    published = local.load_published(root)
+    if not published:
+        return {'applied': [], 'candidates': []}
+    current = {local.identity_key(e['identity']): e for e in published['entries']}
+    store = load_enrichment(root)
+    by_identity = {}
+    for evidence in store['evidence']:
+        if evidence['status'] != 'pending' or not evidence['identity']:
+            continue
+        entry = current.get(local.identity_key(evidence['identity']))
+        if entry is None:
+            evidence['status'] = 'unmatched'
+            continue
+        if entry['fields'].get(evidence['field']) == evidence['value']:
+            evidence['status'] = 'agree'
+            continue
+        by_identity.setdefault((evidence['source_id'], local.identity_key(evidence['identity'])), []).append(evidence)
+    applied, created = [], []
+    with local.LocalLock(root):
+        candidates = local.load_candidates(root)
+        pending_hashes = {local._candidate_content_hash(c) for c in candidates['candidates']
+                          if c['status'] in ('pending', 'approved', 'deferred')}
+        for (sid, _key), items in by_identity.items():
+            identity = items[0]['identity']
+            fields = {evidence['field']: evidence['value'] for evidence in items}
+            batch_id = 'batch-' + hashlib.sha256(
+                ('enrichment:' + ','.join(sorted(e['evidence_id'] for e in items))).encode()).hexdigest()[:16]
+            candidate = {'candidate_id': '', 'batch_id': batch_id, 'source_id': sid,
+                         'change': 'update', 'identity': identity, 'fields': fields,
+                         'contributions': [], 'conflicts': [], 'status': 'pending',
+                         'imported_at': local.now(),
+                         'retrieval': 'enrichment:' + ','.join(sorted(e['evidence_id'] for e in items)),
+                         'decision': None}
+            digest = local._candidate_content_hash(candidate)
+            if digest in pending_hashes:
+                continue
+            candidate['candidate_id'] = 'cand-' + digest[:20]
+            pending_hashes.add(digest)
+            candidates['candidates'].append(candidate)
+            created.append(candidate['candidate_id'])
+            for evidence in items:
+                evidence['status'] = 'applied'
+                evidence['applied_batch'] = batch_id
+                applied.append(evidence['evidence_id'])
+        local.save_candidates(root, candidates)
+    save_enrichment(root, store)
+    return {'applied': applied, 'candidates': created}
