@@ -7,6 +7,7 @@ and the approved README variant append.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -273,6 +274,161 @@ class DeployCase(unittest.TestCase):
         self.assertIn(b'local laptop documentation', content)
         self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 0)
         self.assertEqual((self.target / 'scripts/README.md').read_bytes(), VARIANT_README)
+
+
+class TestInstall(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.source = self.tmp / 'repo' / 'workspace-tools'
+        files = {'scripts/tool.py': b'tool code\n', 'scripts/other.py': b'other code\n'}
+        for rel, data in files.items():
+            path = self.source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        manifest = {'files': {rel: sha(data) for rel, data in files.items()}}
+        (self.source / 'snapshot-sha256.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        wrapper = self.source / 'deployment' / 'local-catalog.sh'
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        wrapper.write_bytes(b'#!/bin/sh\necho catalog\n')
+        self.target = self.tmp / 'deploy' / 'workspace-tools'
+        patcher = mock.patch.object(deploy, 'repo_root', lambda: self.source)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def args(self, **kwargs):
+        base = {'mode': 'install', 'target': self.target, 'backup': None, 'dry_run': False}
+        base.update(kwargs)
+        return type('Args', (), base)()
+
+    def test_clean_install_copies_verifies_and_records(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+        record = json.loads((self.target / 'deployment-record.json').read_text())
+        self.assertEqual(record['files']['scripts/tool.py'], sha(b'tool code\n'))
+        self.assertTrue((self.tmp / 'deploy' / 'local-catalog.sh').exists())
+        # Idempotent: a second install is a successful no-op.
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+
+    def test_install_dry_run_writes_nothing(self):
+        self.assertEqual(deploy.cmd_install(self.args(dry_run=True)), 0)
+        self.assertFalse(self.target.exists())
+
+    def test_install_refuses_conflicting_existing_file(self):
+        conflict = self.target / 'scripts/tool.py'
+        conflict.parent.mkdir(parents=True)
+        conflict.write_bytes(b'someone elses tool\n')
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(conflict.read_bytes(), b'someone elses tool\n')
+        self.assertFalse((self.target / 'scripts/other.py').exists())
+
+    def test_install_refuses_conflicting_launcher_tooling_and_manifest(self):
+        cases = []
+        launcher = self.tmp / 'deploy' / 'local-catalog.sh'
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_bytes(b'#!/bin/sh\necho mine\n')
+        cases.append(launcher)
+        tooling_dest = self.target / 'deployment' / 'local-catalog.sh'
+        tooling_dest.parent.mkdir(parents=True, exist_ok=True)
+        tooling_dest.write_bytes(b'#!/bin/sh\necho mine\n')
+        cases.append(tooling_dest)
+        manifest_dest = self.target / 'snapshot-sha256.json'
+        manifest_dest.write_text('{"files": {"unrelated": "entry"}}')
+        cases.append(manifest_dest)
+        before = {p: p.read_bytes() for p in cases}
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertFalse((self.target / 'scripts/tool.py').exists())
+
+    def test_install_refuses_traversal_and_invalid_manifest_entries(self):
+        manifest_path = self.source / 'snapshot-sha256.json'
+        manifest = json.loads(manifest_path.read_text())
+        escaped = self.source.parent / 'escaped.txt'
+        escaped.write_bytes(b'escaped\n')
+        manifest['files']['../escaped.txt'] = sha(b'escaped\n')
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertFalse((self.tmp / 'deploy' / 'escaped.txt').exists())
+        manifest['files'] = {'scripts/tool.py': 'not-a-hash'}
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertFalse(self.target.exists())
+
+    def test_install_detects_destination_write_corruption(self):
+        real_write = deploy._atomic_write
+
+        def corrupting_write(path, data):
+            if Path(path).name == 'other.py':
+                data = data + b'corruption'
+            return real_write(path, data)
+
+        with mock.patch.object(deploy, '_atomic_write', corrupting_write):
+            self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertFalse((self.target / 'deployment-record.json').exists())
+
+    def _link(self, link, target_path):
+        try:
+            link.symlink_to(target_path, target_is_directory=target_path.is_dir())
+        except OSError:
+            self.skipTest('symlink creation not permitted here')
+
+    def test_install_refuses_linked_destination_directory(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        self.target.mkdir(parents=True)
+        self._link(self.target / 'scripts', outside)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((self.target / 'deployment-record.json').exists())
+
+    def test_install_refuses_linked_tooling_directory(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        (self.target / 'scripts').mkdir(parents=True)
+        self._link(self.target / 'deployment', outside)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_install_refuses_linked_destination_file_with_identical_content(self):
+        outside_file = self.tmp / 'outside.py'
+        outside_file.write_bytes(b'tool code\n')
+        dest = self.target / 'scripts' / 'tool.py'
+        dest.parent.mkdir(parents=True)
+        self._link(dest, outside_file)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(outside_file.read_bytes(), b'tool code\n')
+        self.assertFalse((self.target / 'deployment-record.json').exists())
+
+    def test_install_refuses_linked_launcher(self):
+        outside_file = self.tmp / 'outside.sh'
+        wrapper = self.source / 'deployment' / 'local-catalog.sh'
+        outside_file.write_bytes(wrapper.read_bytes())
+        launcher = self.tmp / 'deploy' / 'local-catalog.sh'
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        self._link(launcher, outside_file)
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertFalse((self.target / 'scripts/tool.py').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'the installed entry point is a POSIX shell script')
+    def test_installed_entry_point_runs(self):
+        cli = self.source / 'scripts' / 'ps5_local_catalog.py'
+        cli.write_bytes(b"import argparse\np = argparse.ArgumentParser()\n"
+                        b"p.add_argument('--root')\np.add_argument('rest', nargs='*')\n"
+                        b"a = p.parse_args()\nprint('root=' + a.root)\n")
+        manifest = {'files': {'scripts/tool.py': sha(b'tool code\n'),
+                              'scripts/other.py': sha(b'other code\n'),
+                              'scripts/ps5_local_catalog.py': sha(cli.read_bytes())}}
+        (self.source / 'snapshot-sha256.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        wrapper = self.source / 'deployment' / 'local-catalog.sh'
+        wrapper.write_bytes(b'#!/bin/sh\nHERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+                            b'exec python3 "$HERE/workspace-tools/scripts/ps5_local_catalog.py" '
+                            b'--root "${PS5_LOCAL_CATALOG_ROOT:-$HERE/catalog-state}" "$@"\n')
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        import subprocess
+        result = subprocess.run([str(self.tmp / 'deploy' / 'local-catalog.sh'), 'status'],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('catalog-state', result.stdout)
 
 
 if __name__ == '__main__':

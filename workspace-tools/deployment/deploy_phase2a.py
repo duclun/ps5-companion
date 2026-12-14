@@ -34,7 +34,9 @@ Transactional rules:
   later entries are preserved.
 
 Modes: preflight (report only), deploy (--dry-run reports the plan),
-rollback. Exit code 0 means the mode completed; 2 means refused.
+rollback, and install (clean install of the full tree into an empty
+target, for machines with no Phase 1 baseline - see cmd_install).
+Exit code 0 means the mode completed; 2 means refused.
 """
 from __future__ import annotations
 
@@ -477,15 +479,165 @@ def cmd_rollback(args):
     return 0
 
 
+def _safe_rel(rel):
+    """A manifest/tooling relative path is usable only when it is a
+    normalized, forward-slash relative path with no traversal, drive or
+    alternate-spelling tricks."""
+    if not isinstance(rel, str) or not rel or '\\' in rel or ':' in rel:
+        return False
+    parts = rel.split('/')
+    return all(part not in ('', '.', '..') for part in parts)
+
+
+def cmd_install(args):
+    """Clean install into an empty target. Builds a COMPLETE output
+    plan first - manifest-listed payloads, the manifest itself, the
+    deployment tooling, the parent-level launcher and the deployment
+    record - freezing every payload's bytes and hash at plan time.
+    Every destination follows the same policy: absent, or identical to
+    the planned bytes; anything else refuses before any write. Paths
+    from the manifest are validated and contained on both sides, with
+    linked components refused. After writing, every installed file is
+    re-hashed and only then is the success record written, covering
+    payload, tooling and launcher hashes plus this bootstrap tool's own
+    hash (separately from the implementation provenance)."""
+    source = repo_root()
+    target = args.target
+    try:
+        manifest = json.loads((source / MANIFEST).read_text())
+        pins = manifest['files']
+        if not isinstance(pins, dict):
+            raise ValueError('files is not a mapping')
+    except (OSError, json.JSONDecodeError, ValueError, KeyError) as exc:
+        print(f'REFUSED: source snapshot manifest unreadable/malformed: {exc}')
+        return 2
+    problems = []
+    plan = []  # (destination Path, frozen bytes, sha256)
+
+    def stage(source_path, dest_path, expected=None, label='file', dest_base=None):
+        dest_base = target if dest_base is None else dest_base
+        if not _contained(source, source_path) or _has_link_component(source, source_path.relative_to(source)):
+            problems.append(f'{label}: source path escapes the source tree or is linked')
+            return
+        # Destination side: resolved containment inside the allowed
+        # layout (the target tree, or the deployment root for the one
+        # launcher file) and no linked component anywhere in the path -
+        # a pre-linked child directory must not let a write escape.
+        if not _contained(dest_base, dest_path) or \
+                _has_link_component(dest_base, dest_path.relative_to(dest_base)):
+            problems.append(f'{label}: destination escapes the installation layout or is linked')
+            return
+        if not source_path.exists():
+            problems.append(f'{label}: missing from the source checkout')
+            return
+        data = source_path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if expected is not None and digest != expected:
+            problems.append(f'{label}: source content does not match its pin')
+            return
+        if dest_path.exists():
+            if hashlib.sha256(dest_path.read_bytes()).hexdigest() != digest:
+                problems.append(f'{label}: destination already exists with unexpected '
+                                'content; refusing')
+                return
+        plan.append((dest_path, data, digest))
+
+    for rel, pin in pins.items():
+        if not _safe_rel(rel) or not _is_hash(pin):
+            problems.append(f'manifest entry {rel!r}: invalid path or hash; refusing')
+            continue
+        stage(source / rel, target / rel, expected=pin, label=rel)
+    stage(source / MANIFEST, target / MANIFEST, label=MANIFEST)
+    tooling = source / 'deployment'
+    tooling_hashes = {}
+    launcher = None
+    if tooling.exists():
+        for path in sorted(tooling.rglob('*')):
+            rel = path.relative_to(source)
+            if '__pycache__' in rel.parts:
+                continue
+            if path.is_symlink() or any(parent.is_symlink() for parent in path.parents
+                                        if parent != tooling and tooling in parent.parents):
+                problems.append(f'{rel}: linked tooling paths are refused')
+                continue
+            if path.is_file():
+                before = len(plan)
+                stage(path, target / rel, label=str(rel))
+                if len(plan) > before:
+                    tooling_hashes[str(rel)] = plan[-1][2]
+                    if path.name == 'local-catalog.sh':
+                        launcher = plan[-1]
+    if launcher is not None:
+        dest = target.parent / 'local-catalog.sh'
+        if not _contained(target.parent, dest) or _has_link_component(target.parent, dest.name):
+            problems.append('local-catalog.sh: launcher destination is linked; refusing')
+        elif dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() != launcher[2]:
+            problems.append('local-catalog.sh: a different launcher already exists at the '
+                            'deployment root; refusing to overwrite it')
+        else:
+            plan.append((dest, launcher[1], launcher[2]))
+    record_path = target / 'deployment-record.json'
+    if _has_link_component(target, record_path.name):
+        problems.append('deployment-record.json: destination is linked; refusing')
+    if record_path.exists():
+        try:
+            existing = json.loads(record_path.read_text())
+            if existing.get('files') != pins or existing.get('tooling') != tooling_hashes:
+                problems.append('deployment-record.json: an existing record describes '
+                                'different content; refusing')
+        except (OSError, json.JSONDecodeError):
+            problems.append('deployment-record.json: existing record is unreadable; refusing')
+    if problems:
+        for problem in problems:
+            print(f'REFUSED: {problem}')
+        return 2
+    if args.dry_run:
+        print(f'dry-run install plan: {len(plan)} destinations verified and staged')
+        return 0
+    copied = 0
+    try:
+        for dest_path, data, digest in plan:
+            existed = dest_path.exists() and hashlib.sha256(dest_path.read_bytes()).hexdigest() == digest
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(dest_path, data)
+            if hashlib.sha256(dest_path.read_bytes()).hexdigest() != digest:
+                raise OSError(f'post-write verification failed for {dest_path}')
+            copied += 0 if existed else 1
+        launcher_dest = target.parent / 'local-catalog.sh'
+        if launcher is not None and launcher_dest.exists():
+            launcher_dest.chmod(0o755)
+    except OSError as exc:
+        print(f'INSTALL FAILED: {exc} (no success record written)')
+        return 2
+    record = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+              'source_commit': SOURCE_COMMIT, 'merge_commit': MERGE_COMMIT,
+              'bootstrap_tool_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+              'target': str(target),
+              'files': dict(pins),
+              'tooling': tooling_hashes,
+              'launcher_sha256': launcher[2] if launcher else None,
+              'entry_point': str(target.parent / 'local-catalog.sh') if launcher else None,
+              'state_dir': str(target.parent / 'catalog-state')}
+    _atomic_write(record_path, (json.dumps(record, indent=2) + '\n').encode())
+    print(f'installed workspace-tools ({copied} written, {len(plan) - copied} already present) '
+          f'from {SOURCE_COMMIT[:7]} via merge {MERGE_COMMIT[:7]}')
+    print(f'deployment record: {record_path}')
+    if launcher:
+        print(f"entry point: {record['entry_point']} (state dir: {record['state_dir']})")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback'])
+    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback', 'install'])
     parser.add_argument('--target', type=Path, required=True,
                         help='the deployed workspace-tools directory')
     parser.add_argument('--backup', type=Path, help='backup directory (rollback mode)')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
     args.target = args.target.resolve()
+    if args.mode == 'install':
+        return cmd_install(args)
     if not (args.target / 'scripts').exists():
         print(f'REFUSED: {args.target} does not look like a workspace-tools tree (no scripts/)')
         return 2
