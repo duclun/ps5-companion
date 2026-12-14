@@ -1,5 +1,7 @@
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,7 +13,21 @@ import ps5_download as download
 import ps5_local_catalog as local
 from pragmata_transfer import TransferError
 
-CLI = Path(__file__).resolve().parents[2] / 'target/release/ps5-companion'
+def _cli_path():
+    """Locate the built Rust CLI, with the Windows .exe suffix. An explicit
+    PS5_COMPANION_CLI override wins (e.g. a PR build outside target/)."""
+    override = os.environ.get('PS5_COMPANION_CLI')
+    if override:
+        return Path(override)
+    release = Path(__file__).resolve().parents[2] / 'target' / 'release'
+    preferred = release / ('ps5-companion.exe' if os.name == 'nt' else 'ps5-companion')
+    if preferred.is_file():
+        return preferred
+    alternate = release / ('ps5-companion' if os.name == 'nt' else 'ps5-companion.exe')
+    return alternate if alternate.is_file() else preferred
+
+
+CLI = _cli_path()
 
 
 def source(**values):
@@ -397,12 +413,160 @@ class LocalCatalogTests(unittest.TestCase):
         elsewhere = Path(self.temp.name) / 'elsewhere'
         elsewhere.mkdir()
         self.root.mkdir(parents=True)
-        (self.root / 'snapshots').symlink_to(elsewhere, target_is_directory=True)
+        try:
+            (self.root / 'snapshots').symlink_to(elsewhere, target_is_directory=True)
+        except OSError as exc:
+            # Unprivileged Windows accounts cannot create symlinks at all
+            # (WinError 1314); that is an environment limit, not coverage
+            # of the production rejection, which stays exercised wherever
+            # symlink creation works (including Linux CI).
+            if getattr(exc, 'winerror', None) == 1314 or exc.errno in (errno.EPERM, errno.EACCES):
+                self.skipTest(f'symlink creation not permitted in this environment: {exc}')
+            raise
         result = local.import_file(self.root, self.write_import(fixture([record()])))
         local.decide(self.root, result['created'][0], 'approved')
         with self.assertRaisesRegex(TransferError, 'linked'):
             local.publish(self.root)
         self.assertEqual(list(elsewhere.iterdir()), [])
+
+    # ----------------------------------- re-review regressions (PR #6)
+
+    def import_at(self, document, when, approve=True):
+        with patch.object(local, 'now', return_value=when):
+            result = local.import_file(self.root, self.write_import(document))
+        if approve:
+            self.approve_all_pending()
+        return result
+
+    def publish_at(self, when):
+        with patch.object(local, 'now', return_value=when):
+            return local.publish(self.root)
+
+    def test_clearing_override_restores_latest_imported_value_and_provenance(self):
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        self.import_at(fixture([record(title='Imported A')]), '2026-12-01T00:00:00+00:00')
+        self.publish_at('2026-12-01T01:00:00+00:00')
+        with patch.object(local, 'now', return_value='2026-12-02T00:00:00+00:00'):
+            local.set_override(self.root, identity, 'title', 'Corrected B')
+        self.publish_at('2026-12-02T01:00:00+00:00')
+        self.assertEqual(self.published_entries()[0]['fields']['title'], 'Corrected B')
+        # The source adopts the corrected value (version bumped to 1.1).
+        result = self.import_at(
+            fixture([record(title='Corrected B', sources=[source(version='1.1')])]),
+            '2026-12-03T00:00:00+00:00')
+        self.assertEqual(len(result['created']), 1)
+        candidate = local.load_candidates(self.root)['candidates'][-1]
+        self.publish_at('2026-12-03T01:00:00+00:00')
+        entry = self.published_entries()[0]
+        self.assertEqual(entry['fields']['title'], 'Corrected B')  # override still displayed
+        replaced = entry['field_provenance']['title']['replaced']
+        self.assertEqual(replaced['value'], 'Corrected B')  # underlying truth moved
+        self.assertEqual(replaced['provenance']['source_id'], 'manual')
+        self.assertEqual(replaced['provenance']['observed_at'], '2026-12-03T00:00:00+00:00')
+        self.assertEqual(replaced['provenance']['retrieval'], candidate['retrieval'])
+        local.clear_override(self.root, identity)
+        self.publish_at('2026-12-04T00:00:00+00:00')
+        entry = self.published_entries()[0]
+        self.assertEqual(entry['fields']['title'], 'Corrected B')  # not stale 'Imported A'
+        provenance = entry['field_provenance']['title']
+        self.assertEqual(provenance['source_id'], 'manual')
+        self.assertEqual(provenance['observed_at'], '2026-12-03T00:00:00+00:00')
+        self.assertEqual(provenance['retrieval'], candidate['retrieval'])
+
+    def test_source_adopting_override_value_without_other_changes_is_reviewable(self):
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        self.import_at(fixture([record(title='Imported A')]), '2026-12-01T00:00:00+00:00')
+        self.publish_at('2026-12-01T01:00:00+00:00')
+        with patch.object(local, 'now', return_value='2026-12-02T00:00:00+00:00'):
+            local.set_override(self.root, identity, 'title', 'Corrected B')
+        self.publish_at('2026-12-02T01:00:00+00:00')
+        # Identical contribution; only the imported title now equals the
+        # visible override. That is still an underlying-truth change.
+        result = self.import_at(fixture([record(title='Corrected B')]), '2026-12-03T00:00:00+00:00')
+        self.assertEqual(len(result['created']), 1)
+        self.publish_at('2026-12-03T01:00:00+00:00')
+        local.clear_override(self.root, identity)
+        self.publish_at('2026-12-04T00:00:00+00:00')
+        entry = self.published_entries()[0]
+        self.assertEqual(entry['fields']['title'], 'Corrected B')
+        self.assertEqual(entry['field_provenance']['title']['observed_at'], '2026-12-03T00:00:00+00:00')
+
+    def test_identical_reobservation_updates_seen_evidence_at_next_publish(self):
+        self.import_at(fixture([record()]), '2026-12-01T00:00:00+00:00')
+        first = self.publish_at('2026-12-01T01:00:00+00:00')
+        result = self.import_at(fixture([record()]), '2026-12-14T00:00:00+00:00')
+        self.assertEqual(result['created'], [])  # semantic no-change: no candidate
+        self.assertEqual(result['unchanged'], 1)
+        self.assertEqual(result['observations'], 1)  # but the observation is retained
+        # The published snapshot is immutable until the next publish.
+        contribution = self.published_entries()[0]['contributions'][0]
+        self.assertEqual(contribution['last_seen'], '2026-12-01T00:00:00+00:00')
+        self.assertEqual(local.status(self.root)['observations'], {'recorded': 1, 'pending': 1})
+        self.assertEqual(len(local.compute_diff(self.root)['observations']), 1)
+        published = self.publish_at('2026-12-14T01:00:00+00:00')  # observation-only publish
+        self.assertEqual(published['applied'], [])
+        self.assertEqual(published['observations_applied'], 1)
+        self.assertNotEqual(published['snapshot'], first['snapshot'])
+        entry = self.published_entries()[0]
+        self.assertEqual(entry['first_seen'], '2026-12-01T00:00:00+00:00')
+        self.assertEqual(entry['last_seen'], '2026-12-14T00:00:00+00:00')
+        self.assertEqual(len(entry['contributions']), 1)  # no duplicate artifact
+        contribution = entry['contributions'][0]
+        self.assertEqual(contribution['first_seen'], '2026-12-01T00:00:00+00:00')
+        self.assertEqual(contribution['last_seen'], '2026-12-14T00:00:00+00:00')
+        self.assertEqual(len(contribution['origins']), 1)
+        self.assertEqual(contribution['origins'][0]['observed_at'], '2026-12-14T00:00:00+00:00')
+        self.assertEqual(contribution['evidence']['listed']['at'], '2026-12-14T00:00:00+00:00')
+        self.assertEqual(entry['field_provenance']['title']['observed_at'], '2026-12-14T00:00:00+00:00')
+        self.assertEqual(local.status(self.root)['observations'], {'recorded': 1, 'pending': 0})
+        with self.assertRaisesRegex(TransferError, 'nothing to publish'):
+            self.publish_at('2026-12-14T02:00:00+00:00')
+        # A further identical import updates the same bounded record.
+        result = self.import_at(fixture([record()]), '2026-12-15T00:00:00+00:00')
+        self.assertEqual(result['observations'], 1)
+        observations = local.load_observations(self.root)['observations']
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0]['count'], 2)
+        self.publish_at('2026-12-15T01:00:00+00:00')
+        self.assertEqual(self.published_entries()[0]['contributions'][0]['last_seen'],
+                         '2026-12-15T00:00:00+00:00')
+
+    def test_corrupt_or_missing_provenance_fails_load_and_rollback(self):
+        _, first = self.import_and_publish(fixture([record()]))
+        result = local.import_file(self.root, self.write_import(
+            fixture([record(title='Version Two', sources=[source(version='2.0')])])))
+        local.decide(self.root, result['created'][0], 'approved')
+        second = local.publish(self.root)
+        # provenance.json is inside the receipt integrity coverage, and
+        # lists every described file except itself (no circular hashing).
+        receipt = json.loads((Path(second['directory']) / 'snapshot.json').read_text())
+        self.assertIn('provenance.json', receipt['files'])
+        provenance = json.loads((Path(second['directory']) / 'provenance.json').read_text())
+        self.assertEqual(provenance['files'],
+                         {name: digest for name, digest in receipt['files'].items()
+                          if name != 'provenance.json'})
+        current_pointer = (self.root / 'current.json').read_bytes()
+        previous_pointer = (self.root / 'previous.json').read_bytes()
+        target = Path(first['directory']) / 'provenance.json'
+        original = target.read_bytes()
+        for damage in ('corrupt', 'missing'):
+            if damage == 'corrupt':
+                target.write_text('INVALID PROVENANCE')
+            else:
+                target.unlink()
+            with self.assertRaises(TransferError):
+                local.load_published(self.root, 'previous.json')
+            with self.assertRaises(TransferError):
+                local.rollback(self.root)
+            # Neither pointer moved; the good current snapshot still loads.
+            self.assertEqual((self.root / 'current.json').read_bytes(), current_pointer)
+            self.assertEqual((self.root / 'previous.json').read_bytes(), previous_pointer)
+            self.assertEqual(self.published_entries()[0]['fields']['title'], 'Version Two')
+            target.write_bytes(original)
+        # Corrupting the current snapshot's provenance is likewise refused.
+        (Path(second['directory']) / 'provenance.json').write_text('INVALID PROVENANCE')
+        with self.assertRaises(TransferError):
+            local.load_published(self.root)
 
     def test_export_is_searchable_by_rust_cli(self):
         if not CLI.is_file():
