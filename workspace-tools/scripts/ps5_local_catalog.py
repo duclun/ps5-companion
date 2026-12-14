@@ -808,10 +808,18 @@ def _validate_metadata_value(field, value):
     """The per-field rules normalize_record applies to imported metadata.
     Overrides are held to exactly the same standard - a manual correction
     is not a way around the record validator, at set time or at publish."""
+    if field == 'genres':
+        if not isinstance(value, list) or len(value) > 16:
+            raise TransferError('genres must be a list of at most 16 entries')
+        for genre in value:
+            _text(genre, 'genre', 64)
+        return value
+    # Text fields re-run the same bounded text rules the importer and
+    # set_override enforce, so a hand-edited overrides store cannot smuggle
+    # control characters or oversized values past publish either.
+    value = _text(value, field, 8192 if field == 'description' else 4096)
     if field == 'release_date' and not _valid_date(value):
         raise TransferError('release_date must be YYYY-MM-DD')
-    if field == 'genres' and (not isinstance(value, list) or len(value) > 16):
-        raise TransferError('genres must be a list of at most 16 entries')
     return value
 
 

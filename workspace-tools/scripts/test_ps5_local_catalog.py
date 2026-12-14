@@ -399,6 +399,28 @@ class LocalCatalogTests(unittest.TestCase):
         result = local.import_file(self.root, self.write_import(fixture([record(release_date='2026-02-03')])))
         self.assertEqual(len(result['created']), 1)
 
+    def test_hand_edited_override_text_is_validated_at_publish(self):
+        self.import_and_publish(fixture([record()]))
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        document = {'schema_version': 1, 'overrides': {
+            local.identity_key(identity): {'identity': identity,
+                                           'fields': {'title': 'Bad\x01Title'},
+                                           'updated_at': '2026-12-14T00:00:00+00:00'}}}
+        (self.root).mkdir(parents=True, exist_ok=True)
+        (self.root / 'overrides.json').write_text(json.dumps(document))
+        with self.assertRaises(TransferError):
+            local.publish(self.root)
+        document['overrides'][local.identity_key(identity)]['fields']['title'] = 'x' * 5009
+        (self.root / 'overrides.json').write_text(json.dumps(document))
+        with self.assertRaises(TransferError):
+            local.publish(self.root)
+        # A valid hand-edited override still publishes.
+        document['overrides'][local.identity_key(identity)]['fields']['title'] = 'Hand Corrected'
+        (self.root / 'overrides.json').write_text(json.dumps(document))
+        published = local.publish(self.root)
+        games = catalog.js_array((Path(published['directory']) / 'catalog.js').read_text(), 'games')
+        self.assertEqual(games[0]['title'], 'Hand Corrected')
+
     def test_volume_exports_as_string_and_rust_sources_loads(self):
         _, published = self.import_and_publish(fixture([record(sources=[source(part=1, volume=2)])]))
         rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
