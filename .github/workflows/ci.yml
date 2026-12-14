@@ -54,3 +54,6 @@ jobs:
       - name: Python workspace-tools suites
         working-directory: workspace-tools
         run: python -m unittest discover -s scripts -p "test_*.py"
+      - name: Python deployment-tool suites
+        working-directory: workspace-tools/deployment
+        run: python -m unittest discover -s . -p "test_*.py"

@@ -27,6 +27,27 @@ managed set, and the tool refuses rather than overwrite a managed file
 whose hash matches neither the Phase 1 nor the Phase 2A content (that
 is how unexpected local edits surface).
 
+Two baseline facts learned from the actual laptop (review of PR #10):
+
+- The deployed README is an **approved variant** of the Phase 1 README
+  (SHA-256 `b6ed21d1...`): local documentation was appended during the
+  Phase 1 deployment. The tool recognizes that exact hash and patches
+  it by appending the Phase 2A section (`readme-phase2a-section.md`),
+  preserving the local documentation; any other unknown README content
+  still refuses.
+- The laptop workspace root has **no top-level snapshot-sha256.json**;
+  the maintained manifest is the repository tool snapshot. When the
+  target tree has no manifest, preflight/deploy say so explicitly and
+  proceed without manifest maintenance - it is never silently skipped,
+  and no manifest is invented at the workspace root.
+
+Deployment is transactional: backups and the mapping journal are
+written before the first file changes, each file lands via an atomic
+write, and rollback validates the whole plan (post/pre hashes, target
+identity, path containment) before modifying anything - later user
+edits make rollback refuse with every file left untouched, and
+manifest restoration preserves unrelated entries.
+
 ## Procedure (Windows laptop)
 
 ```powershell
@@ -34,10 +55,13 @@ cd <repo>\workspace-tools
 python deployment\deploy_phase2a.py preflight --target <deployed workspace-tools>
 python deployment\deploy_phase2a.py deploy    --target <deployed workspace-tools> --dry-run
 python deployment\deploy_phase2a.py deploy    --target <deployed workspace-tools>
-python deployment\validate_phase2a.py --tools <deployed workspace-tools> --cli <path>\ps5-companion.exe
+python deployment\validate_phase2a.py --tools <deployed workspace-tools> --cli <path>\ps5-companion.exe --tmp-root C:\tmp\p2a
 cd <deployed workspace-tools>
 python -m unittest discover -s scripts -p "test_*.py"
 ```
+
+Use a short `--tmp-root` for validation on Windows: long temporary
+paths have already broken one sandbox run.
 
 Deploy creates `.phase2a-backup-<timestamp>\` inside the target tree
 with copies of every replaced file, the prior manifest, and

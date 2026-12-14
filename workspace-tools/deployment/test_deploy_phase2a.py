@@ -1,0 +1,170 @@
+"""Regression tests for the Phase 2A deployment tool (issue #9 review).
+
+The tool's pins are patched with synthetic contents so the recovery
+semantics are tested without the real deployment payloads: transactional
+deploy, journaled interruption, validated rollback, untrusted mappings,
+and the approved README variant append.
+"""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import deploy_phase2a as deploy
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+OLD_LOCAL = b'phase1 local catalog\n'
+NEW_LOCAL = b'phase2a local catalog\n'
+OLD_README = b'# tools\nphase1 docs\n'
+NEW_README = OLD_README + b'\n### Phase 2A section\nmore docs\n'
+DELTA = b'\n### Phase 2A section\nmore docs\n'
+VARIANT_README = OLD_README + b'local laptop documentation\n'
+NEW_DISCOVERY = b'phase2a discovery\n'
+NEW_TEST = b'phase2a tests\n'
+
+
+class DeployCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.source = self.tmp / 'repo' / 'workspace-tools'
+        self.target = self.tmp / 'deployed' / 'workspace-tools'
+        for root, files in ((self.source, {'scripts/ps5_local_catalog.py': NEW_LOCAL,
+                                           'scripts/README.md': NEW_README,
+                                           'scripts/ps5_discovery.py': NEW_DISCOVERY,
+                                           'scripts/test_ps5_discovery.py': NEW_TEST}),
+                            (self.target, {'scripts/ps5_local_catalog.py': OLD_LOCAL,
+                                           'scripts/README.md': OLD_README})):
+            for rel, data in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        manifest = {'files': {'scripts/ps5_local_catalog.py': sha(OLD_LOCAL),
+                              'scripts/README.md': sha(OLD_README),
+                              'scripts/ps5_catalog.py': 'unmanaged-entry'}}
+        (self.target / 'snapshot-sha256.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        managed = {
+            'scripts/ps5_local_catalog.py': {'action': 'replace', 'old': sha(OLD_LOCAL), 'new': sha(NEW_LOCAL)},
+            'scripts/README.md': {'action': 'replace', 'old': sha(OLD_README), 'new': sha(NEW_README),
+                                  'old_variants': {sha(VARIANT_README): 'append-delta'}},
+            'scripts/ps5_discovery.py': {'action': 'add', 'old': None, 'new': sha(NEW_DISCOVERY)},
+            'scripts/test_ps5_discovery.py': {'action': 'add', 'old': None, 'new': sha(NEW_TEST)},
+        }
+        self.delta_file = self.tmp / 'delta.md'
+        self.delta_file.write_bytes(DELTA)
+        patchers = [mock.patch.object(deploy, 'MANAGED', managed),
+                    mock.patch.object(deploy, 'repo_root', lambda: self.source),
+                    mock.patch.object(deploy, 'DELTA_PATH', self.delta_file)]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def args(self, mode, **kwargs):
+        base = {'mode': mode, 'target': self.target, 'backup': None, 'dry_run': False}
+        base.update(kwargs)
+        return type('Args', (), base)()
+
+    def deploy_ok(self):
+        self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 0)
+        backups = list(self.target.glob('.phase2a-backup-*'))
+        self.assertEqual(len(backups), 1)
+        return backups[0]
+
+    def test_happy_path_deploy_and_rollback(self):
+        backup = self.deploy_ok()
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+        manifest = json.loads((self.target / 'snapshot-sha256.json').read_text())
+        self.assertEqual(manifest['files']['scripts/ps5_catalog.py'], 'unmanaged-entry')
+        self.assertEqual(manifest['files']['scripts/ps5_discovery.py'], sha(NEW_DISCOVERY))
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 0)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), OLD_LOCAL)
+        self.assertFalse((self.target / 'scripts/ps5_discovery.py').exists())
+        manifest = json.loads((self.target / 'snapshot-sha256.json').read_text())
+        self.assertEqual(manifest['files']['scripts/ps5_local_catalog.py'], sha(OLD_LOCAL))
+        self.assertNotIn('scripts/ps5_discovery.py', manifest['files'])
+        self.assertEqual(manifest['files']['scripts/ps5_catalog.py'], 'unmanaged-entry')
+
+    def test_malformed_manifest_refuses_before_any_mutation(self):
+        (self.target / 'snapshot-sha256.json').write_text('{ not json')
+        before = {p: p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
+        self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 2)
+        after = {p: p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_interrupted_deploy_leaves_a_usable_rollback(self):
+        real_write = deploy._atomic_write
+        calls = {'count': 0}
+
+        def failing_write(path, data):
+            calls['count'] += 1
+            if calls['count'] == 2:
+                raise OSError('simulated interruption')
+            return real_write(path, data)
+
+        with mock.patch.object(deploy, '_atomic_write', failing_write):
+            self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 2)
+        backups = list(self.target.glob('.phase2a-backup-*'))
+        self.assertEqual(len(backups), 1)
+        mapping = json.loads((backups[0] / 'mapping.json').read_text())
+        self.assertEqual(mapping['status'], 'prepared')
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backups[0])), 0)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), OLD_LOCAL)
+        self.assertFalse((self.target / 'scripts/ps5_discovery.py').exists())
+
+    def test_rollback_refuses_after_later_user_edits(self):
+        backup = self.deploy_ok()
+        edited = self.target / 'scripts/ps5_discovery.py'
+        edited.write_bytes(NEW_DISCOVERY + b'user edit\n')
+        module = self.target / 'scripts/ps5_local_catalog.py'
+        manifest_path = self.target / 'snapshot-sha256.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['files']['brand-new-unrelated'] = 'kept'
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+        snapshot = {p: p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
+        after = {p: p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
+        self.assertEqual(snapshot, after)
+
+    def test_rollback_refuses_wrong_target_and_traversal(self):
+        backup = self.deploy_ok()
+        other = self.tmp / 'other' / 'workspace-tools'
+        (other / 'scripts').mkdir(parents=True)
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', target=other, backup=backup)), 2)
+        mapping_path = backup / 'mapping.json'
+        mapping = json.loads(mapping_path.read_text())
+        mapping['files']['scripts/ps5_discovery.py']['backup_copy'] = '../outside.txt'
+        mapping_path.write_text(json.dumps(mapping, indent=2) + '\n')
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+
+    def test_rollback_refuses_modified_backup_bytes(self):
+        backup = self.deploy_ok()
+        saved = backup / 'scripts/ps5_local_catalog.py'
+        saved.write_bytes(b'tampered backup')
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
+        self.assertEqual((self.target / 'scripts/ps5_local_catalog.py').read_bytes(), NEW_LOCAL)
+
+    def test_approved_readme_variant_is_appended_not_replaced(self):
+        (self.target / 'scripts/README.md').write_bytes(VARIANT_README)
+        manifest = json.loads((self.target / 'snapshot-sha256.json').read_text())
+        manifest['files']['scripts/README.md'] = sha(VARIANT_README)
+        (self.target / 'snapshot-sha256.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        problems, plan = deploy.preflight(self.target)
+        self.assertEqual(problems, [])
+        self.assertIn(('scripts/README.md', 'append-delta',
+                       'approved deployed variant -> append phase2a section'), plan)
+        backup = self.deploy_ok()
+        content = (self.target / 'scripts/README.md').read_bytes()
+        self.assertEqual(content, VARIANT_README + DELTA)
+        self.assertIn(b'local laptop documentation', content)
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 0)
+        self.assertEqual((self.target / 'scripts/README.md').read_bytes(), VARIANT_README)
+
+
+if __name__ == '__main__':
+    unittest.main()

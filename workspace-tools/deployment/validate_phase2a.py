@@ -62,6 +62,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tools', type=Path, required=True)
     parser.add_argument('--cli', type=Path)
+    parser.add_argument('--tmp-root', type=Path,
+                        help='parent directory for the isolated validation state; '
+                             'use a SHORT path on Windows (long temp paths can break '
+                             'socket/CLI invocations in sandboxed environments)')
     args = parser.parse_args()
     tools = args.tools.resolve()
     sys.path.insert(0, str(tools / 'scripts'))
@@ -69,7 +73,9 @@ def main():
     import ps5_discovery as discovery
     from pragmata_transfer import TransferError
 
-    tmp = Path(tempfile.mkdtemp(prefix='phase2a-validation-'))
+    if args.tmp_root:
+        args.tmp_root.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix='phase2a-validation-', dir=args.tmp_root))
     root = tmp / 'local-catalog'
     fast = dict(local.DISCOVERY_DEFAULTS, min_interval_seconds=0, max_retries=0)
     feed = {'id': 'feed-test', 'name': 'feed', 'enabled': True, 'adapter': 'feed-json',
