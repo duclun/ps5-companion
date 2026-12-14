@@ -15,6 +15,9 @@ State lives under one root (default cache/storefronts/independent):
   candidates.json  candidate inbox with approve/reject/defer decisions
   overrides.json   manual corrections; applied last at publish, never
                    overwritten by imports
+  observations.json bounded re-observation evidence: one record per
+                   identity/contribution/source, applied at publish so
+                   first/last-seen stays fresh without duplicate artifacts
   snapshots/<key>/ immutable published snapshots in the exact layout the
                    Rust CLI consumes (catalog.js, releases/<TITLE>.json,
                    provenance.json) plus canonical.json, the full local
@@ -35,6 +38,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -62,6 +66,8 @@ POLICY_CAPS = {'max_records': 10000, 'max_bytes': catalog.LIMIT, 'max_sources_pe
 POLICY_DEFAULTS = {'max_records': 1000, 'max_bytes': 4 * 1024 * 1024, 'max_sources_per_record': 32, 'max_url_length': 8192}
 METADATA_FIELDS = ('title', 'developer', 'publisher', 'release_date', 'description')
 OVERRIDE_FIELDS = METADATA_FIELDS + ('genres',)
+MAX_OBSERVATIONS = 10000
+REQUIRED_SNAPSHOT_FILES = {'canonical.json', 'catalog.js', 'provenance.json'}
 
 
 def now():
@@ -416,18 +422,27 @@ def merge_contributions(contributions):
         key = contribution['contribution_id']
         if key in merged:
             prior = merged[key]
-            known = {(o['source_id'], o['retrieval']) for o in prior['origins']}
+            known = {(o['source_id'], o['retrieval']): o for o in prior['origins']}
             for origin in contribution['origins']:
-                if (origin['source_id'], origin['retrieval']) not in known:
+                existing_origin = known.get((origin['source_id'], origin['retrieval']))
+                if existing_origin is None:
                     prior['origins'].append(origin)
+                elif origin['observed_at'] > existing_origin['observed_at']:
+                    existing_origin['observed_at'] = origin['observed_at']
             if contribution['last_seen'] >= prior['last_seen']:
                 for field in OBSERVATION_FIELDS:
                     prior[field] = contribution[field]
             prior['first_seen'] = min(prior['first_seen'], contribution['first_seen'])
             prior['last_seen'] = max(prior['last_seen'], contribution['last_seen'])
             for dimension in EVIDENCE_DIMENSIONS:
-                if prior['evidence'].get(dimension) is None:
-                    prior['evidence'][dimension] = contribution['evidence'].get(dimension)
+                incoming = contribution['evidence'].get(dimension)
+                current = prior['evidence'].get(dimension)
+                if current is None:
+                    prior['evidence'][dimension] = incoming
+                elif dimension == 'listed' and incoming and incoming.get('at', '') > current.get('at', ''):
+                    # A later listing is fresher evidence for the same
+                    # artifact; other dimensions are never overwritten.
+                    prior['evidence'][dimension] = incoming
         else:
             merged[key] = json.loads(json.dumps(contribution))
             order.append(key)
@@ -453,6 +468,76 @@ def find_conflicts(contributions):
                                   'left': left['contribution_id'], 'right': right['contribution_id'],
                                   'detail': 'identical ' + '/'.join(shared) + ' with differing version, format, size or other semantics'})
     return conflicts
+
+
+def _underlying_field(entry, field):
+    """(present, value) of the imported truth beneath any display
+    override. Imports compare against this, never the visible override
+    value: a source adopting the corrected value is still a change to the
+    imported truth, and clearing the override must restore it."""
+    meta = (entry.get('field_provenance') or {}).get(field) or {}
+    if meta.get('source_id') == 'override':
+        replaced = meta.get('replaced') or {}
+        return bool(replaced.get('present')), replaced.get('value')
+    return field in entry['fields'], entry['fields'].get(field)
+
+
+# ----------------------------------------------------- observation store
+
+def load_observations(root):
+    document = _load_json(_root(root) / 'observations.json', 32 * 1024 * 1024,
+                          default={'schema_version': SCHEMA_VERSION, 'observations': []})
+    if not isinstance(document, dict) or document.get('schema_version') != SCHEMA_VERSION \
+            or not isinstance(document.get('observations'), list):
+        raise TransferError('unsupported observations store')
+    for observation in document['observations']:
+        if not isinstance(observation, dict) or not isinstance(observation.get('identity'), dict) \
+                or not isinstance(observation.get('contribution_id'), str) \
+                or not isinstance(observation.get('source_id'), str) \
+                or not isinstance(observation.get('last_seen'), str) \
+                or not isinstance(observation.get('fields', {}), dict):
+            raise TransferError('unsupported observation record')
+    return document
+
+
+def save_observations(root, document):
+    _atomic_json(_root(root) / 'observations.json', document)
+
+
+def _observation_pending(observation):
+    applied = observation.get('applied_last_seen')
+    return applied is None or applied < observation['last_seen']
+
+
+def _record_observation(document, identity, fields, contribution, source_id, retrieval, observed_at):
+    """Persist one bounded re-observation record. Semantic identity is
+    unchanged (no candidate, no duplicate artifact); only the freshness
+    evidence moves. One record per identity/contribution/source, updated
+    in place, so repeat imports cannot grow the store without bound."""
+    key = identity_key(identity)
+    for observation in document['observations']:
+        if identity_key(observation['identity']) == key \
+                and observation['contribution_id'] == contribution['contribution_id'] \
+                and observation['source_id'] == source_id:
+            if observed_at <= observation['last_seen']:
+                return False
+            observation['last_seen'] = observed_at
+            observation['retrieval'] = retrieval
+            observation['fields'] = fields
+            observation['count'] = observation.get('count', 1) + 1
+            return True
+    if len(document['observations']) >= MAX_OBSERVATIONS:
+        # Applied evidence already lives in a published snapshot; prune it
+        # before refusing. Pending evidence is never dropped silently.
+        document['observations'] = [o for o in document['observations'] if _observation_pending(o)]
+    if len(document['observations']) >= MAX_OBSERVATIONS:
+        raise TransferError('observation store is full of unpublished evidence; publish before importing more')
+    document['observations'].append({
+        'identity': identity, 'contribution_id': contribution['contribution_id'],
+        'source_id': source_id, 'retrieval': retrieval, 'fields': fields,
+        'first_reobserved_at': observed_at, 'last_seen': observed_at,
+        'count': 1, 'applied_last_seen': None, 'applied_snapshot': None})
+    return True
 
 
 # --------------------------------------------------------- candidate inbox
@@ -517,6 +602,8 @@ def import_file(root, path, source_id=None):
         published_entries = {identity_key(e['identity']): e for e in published['entries']} if published else {}
         pending_hashes = {_candidate_content_hash(c) for c in store['candidates'] if c['status'] in ('pending', 'approved', 'deferred')}
         created, unchanged, rejected = [], 0, []
+        observations = load_observations(root)
+        observation_updates = 0
         seen_identities = set()
         normalized = []
         for index, record in enumerate(records):
@@ -542,7 +629,12 @@ def import_file(root, path, source_id=None):
             existing = published_entries.get(key)
             if existing is not None:
                 known = {c['contribution_id']: c for c in existing['contributions']}
-                field_changes = {f: v for f, v in fields.items() if existing['fields'].get(f) != v}
+                # Compare against the imported truth beneath any override,
+                # not the visible value: a source adopting the override's
+                # corrected value changes the underlying truth even though
+                # the display does not move.
+                field_changes = {f: v for f, v in fields.items()
+                                 if _underlying_field(existing, f) != (True, v)}
                 changed_contributions = []
                 for contribution in contributions:
                     prior = known.get(contribution['contribution_id'])
@@ -565,6 +657,25 @@ def import_file(root, path, source_id=None):
                             'left': contribution['contribution_id'], 'right': contribution['contribution_id'],
                             'detail': 'observation changed for an identical source: ' + ', '.join(
                                 f'{field} {old!r} -> {new!r}' for field, (old, new) in sorted(differing.items()))}]
+                # Identical contributions from a known origin are not a
+                # semantic change, but the observation itself is evidence:
+                # persist its freshness (bounded, reviewable) instead of
+                # dropping it, so an actively listed artifact never looks
+                # stale. The published snapshot stays immutable until the
+                # next publish applies the observation.
+                for contribution in contributions:
+                    prior = known.get(contribution['contribution_id'])
+                    if prior is None or sid not in {o['source_id'] for o in prior['origins']}:
+                        continue
+                    if any(prior.get(field) != contribution.get(field) for field in OBSERVATION_FIELDS):
+                        continue
+                    if observed_at <= prior['last_seen']:
+                        continue
+                    observed_fields = {f: v for f, v in fields.items()
+                                       if _underlying_field(existing, f) == (True, v)}
+                    if _record_observation(observations, identity, observed_fields,
+                                           contribution, sid, retrieval, observed_at):
+                        observation_updates += 1
                 if not changed_contributions and not field_changes:
                     unchanged += 1
                     continue
@@ -598,8 +709,11 @@ def import_file(root, path, source_id=None):
                     store['candidates'].append(candidate)
                     tombstones.append(candidate['candidate_id'])
         save_candidates(root, store)
+        if observation_updates:
+            save_observations(root, observations)
         return {'batch_id': batch_id, 'source_id': sid, 'created': created,
-                'tombstones': tombstones, 'unchanged': unchanged, 'rejected': rejected}
+                'tombstones': tombstones, 'unchanged': unchanged, 'rejected': rejected,
+                'observations': observation_updates}
 
 
 def decide(root, candidate_id, decision, note=None):
@@ -631,8 +745,13 @@ def compute_diff(root):
     store = load_candidates(root)
     published = load_published(root)
     entries = {identity_key(e['identity']): e for e in published['entries']} if published else {}
+    pending_observations = [{'identity': o['identity'], 'source_id': o['source_id'],
+                             'contribution_id': o['contribution_id'], 'last_seen': o['last_seen'],
+                             'count': o.get('count', 1)}
+                            for o in load_observations(root)['observations'] if _observation_pending(o)]
     diff = {'published_snapshot': published['snapshot'] if published else None,
-            'additions': [], 'updates': [], 'tombstones': [], 'conflicts': [], 'decided': [], 'pending': 0}
+            'additions': [], 'updates': [], 'tombstones': [], 'conflicts': [], 'decided': [], 'pending': 0,
+            'observations': pending_observations}
     for candidate in store['candidates']:
         key = identity_key(candidate['identity'])
         if candidate['status'] == 'pending':
@@ -665,7 +784,10 @@ def compute_diff(root):
 
 def render_diff(diff):
     lines = [f"Published snapshot: {diff['published_snapshot'] or 'none'}",
-             f"Pending candidates: {diff['pending']}"]
+             f"Pending candidates: {diff['pending']}",
+             f"Pending observations: {len(diff.get('observations', []))}"]
+    for item in diff.get('observations', []):
+        lines.append('  ' + json.dumps(item, ensure_ascii=True, sort_keys=True))
     for section in ('additions', 'updates', 'tombstones', 'conflicts'):
         lines.append(f'{section.capitalize()}: {len(diff[section])}')
         for item in diff[section]:
@@ -752,7 +874,10 @@ def load_published(root, which='current.json'):
     """Load the canonical document behind a pointer. The receipt hash alone
     is not enough: every file in the receipt's manifest is re-hashed before
     any of it is trusted, the same standard the delta readers and build()
-    apply to their snapshots. None when unpublished."""
+    apply to their snapshots. The manifest must cover the required export
+    files - canonical.json, catalog.js, provenance.json and one
+    releases/<TITLE_ID>.json per exported title - so no exported artifact
+    sits outside the integrity contract. None when unpublished."""
     root = _root(root)
     pointer = _pointer(root, which)
     if pointer is None:
@@ -765,6 +890,12 @@ def load_published(root, which='current.json'):
     manifest = receipt.get('files')
     if not isinstance(manifest, dict) or not manifest:
         raise TransferError('local snapshot receipt lacks a file manifest')
+    missing = REQUIRED_SNAPSHOT_FILES - set(manifest)
+    if missing:
+        raise TransferError('local snapshot manifest lacks required export files: '
+                            + ', '.join(sorted(missing)))
+    if 'snapshot.json' in manifest:
+        raise TransferError('local snapshot manifest must not list the receipt itself')
     blobs = {}
     for name, digest in manifest.items():
         parts = Path(name).parts
@@ -777,12 +908,34 @@ def load_published(root, which='current.json'):
             current = current / part
             if current.is_symlink() or current.is_junction():
                 raise TransferError('linked directory inside local snapshot refused')
-        blobs[name] = catalog.bounded_bytes(directory / name, 32 * 1024 * 1024)
+        leaf = directory / name
+        if leaf.is_symlink() or leaf.is_junction():
+            raise TransferError('linked file inside local snapshot refused')
+        try:
+            blobs[name] = catalog.bounded_bytes(leaf, 32 * 1024 * 1024)
+        except FileNotFoundError as exc:
+            raise TransferError(f'local snapshot file missing: {name}') from exc
         if hashlib.sha256(blobs[name]).hexdigest() != digest.lower():
             raise TransferError(f'local snapshot file changed: {name}')
-    if 'canonical.json' not in blobs:
-        raise TransferError('local snapshot manifest lacks canonical.json')
-    canonical = json.loads(blobs['canonical.json'].decode('utf-8-sig'))
+    try:
+        provenance = json.loads(blobs['provenance.json'].decode('utf-8-sig'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TransferError('local snapshot provenance is not valid JSON') from exc
+    if not isinstance(provenance, dict) or not isinstance(provenance.get('stores'), list) \
+            or provenance.get('files') != {name: digest.lower() for name, digest in manifest.items()
+                                           if name != 'provenance.json'}:
+        raise TransferError('local snapshot provenance does not match the receipt manifest')
+    try:
+        games = catalog.js_array(blobs['catalog.js'].decode('utf-8'), 'games')
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+        raise TransferError('local snapshot catalog.js is not parseable') from exc
+    expected_releases = {'releases/' + game['id'] + '.json' for game in games}
+    if {name for name in manifest if name.startswith('releases/')} != expected_releases:
+        raise TransferError('local snapshot release files do not match exported titles')
+    try:
+        canonical = json.loads(blobs['canonical.json'].decode('utf-8-sig'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TransferError('local snapshot canonical document is not valid JSON') from exc
     if not isinstance(canonical, dict) or canonical.get('schema_version') != SCHEMA_VERSION or not isinstance(canonical.get('entries'), list):
         raise TransferError('unsupported canonical catalog document')
     return {'snapshot': pointer['snapshot'], 'directory': directory, 'entries': canonical['entries'],
@@ -936,12 +1089,22 @@ def _apply_candidate(entries, candidate):
                   'last_seen': candidate['imported_at'], 'tombstoned': False}
         entries.append(target)
     target['tombstoned'] = False
+    provenance = target.setdefault('field_provenance', {})
     for field, value in candidate['fields'].items():
-        if target['fields'].get(field) != value:
+        imported = {'source_id': candidate['source_id'],
+                    'observed_at': candidate['imported_at'],
+                    'retrieval': candidate['retrieval']}
+        meta = provenance.get(field) or {}
+        if meta.get('source_id') == 'override':
+            # Imported truth lives under the display override. Update the
+            # displaced value/provenance even when the imported value
+            # equals the visible override, so clearing the override later
+            # restores the latest approved import, not a stale stash.
+            meta['replaced'] = {'value': value, 'present': True, 'provenance': imported}
+            provenance[field] = meta
+        else:
             target['fields'][field] = value
-            target['field_provenance'][field] = {'source_id': candidate['source_id'],
-                                                 'observed_at': candidate['imported_at'],
-                                                 'retrieval': candidate['retrieval']}
+            provenance[field] = imported
     merged, _ = merge_contributions(list(target['contributions']) + candidate['contributions'])
     target['contributions'] = merged
     target['last_seen'] = max(target['last_seen'], candidate['imported_at'])
@@ -995,12 +1158,78 @@ def _apply_overrides(entries, overrides):
     return changed
 
 
+def _apply_observations(entries, observations):
+    """Apply pending re-observation evidence to canonical entries in
+    memory. Marks each observation applied (the caller persists the store
+    only after a successful publish, or when clearing already-reflected
+    records). Returns True when any entry actually changed."""
+    changed = False
+    by_key = {identity_key(e['identity']): e for e in entries}
+    for observation in observations:
+        if not _observation_pending(observation):
+            continue
+        observation['applied_last_seen'] = observation['last_seen']
+        entry = by_key.get(identity_key(observation['identity']))
+        if entry is None or entry.get('tombstoned'):
+            continue
+        contribution = next((c for c in entry['contributions']
+                             if c['contribution_id'] == observation['contribution_id']), None)
+        if contribution is None:
+            continue
+        origins = [o for o in contribution['origins'] if o['source_id'] == observation['source_id']]
+        if not origins:
+            continue  # origin was tombstoned away; never resurrect it
+        seen = observation['last_seen']
+        if seen > contribution['last_seen']:
+            contribution['last_seen'] = seen
+            changed = True
+        if observation.get('first_reobserved_at', seen) < contribution['first_seen']:
+            contribution['first_seen'] = observation['first_reobserved_at']
+            changed = True
+        if seen > entry['last_seen']:
+            entry['last_seen'] = seen
+            changed = True
+        origin = next((o for o in origins if o['retrieval'] == observation['retrieval']), None)
+        if origin is None:
+            contribution['origins'].append({'source_id': observation['source_id'],
+                                            'observed_at': seen,
+                                            'retrieval': observation['retrieval']})
+            changed = True
+        elif seen > origin['observed_at']:
+            origin['observed_at'] = seen
+            changed = True
+        listed = contribution['evidence'].get('listed')
+        if listed is None or seen > listed.get('at', ''):
+            contribution['evidence']['listed'] = {'at': seen, 'source_id': observation['source_id'],
+                                                  'retrieval': observation['retrieval']}
+            changed = True
+        provenance = entry.setdefault('field_provenance', {})
+        for field, value in observation.get('fields', {}).items():
+            if _underlying_field(entry, field) != (True, value):
+                continue
+            fresh = {'source_id': observation['source_id'], 'observed_at': seen,
+                     'retrieval': observation['retrieval']}
+            meta = provenance.get(field) or {}
+            if meta.get('source_id') == 'override':
+                replaced = meta.get('replaced') or {}
+                if (replaced.get('provenance') or {}).get('observed_at', '') < seen:
+                    replaced['provenance'] = fresh
+                    meta['replaced'] = replaced
+                    provenance[field] = meta
+                    changed = True
+            elif meta.get('observed_at', '') < seen:
+                provenance[field] = fresh
+                changed = True
+    return changed
+
+
 def publish(root, *, audit=None):
     audit = audit or audit_export
     """Apply approved candidates, audit, and publish an immutable snapshot.
     The current/previous pointers flip only after the snapshot is complete
     and audited; any failure leaves last-good untouched. A publishable
-    change is approved candidates OR override changes - a manual correction
+    change is approved candidates, override changes, or pending
+    re-observation evidence - a manual correction or a freshness update
     never needs an unrelated import to ride along."""
     root = _root(root)
     with LocalLock(root):
@@ -1011,16 +1240,32 @@ def publish(root, *, audit=None):
         for candidate in approved:
             _apply_candidate(entries, candidate)
         overrides_changed = _apply_overrides(entries, load_overrides(root)['overrides'])
-        if not approved and not overrides_changed:
-            raise TransferError('nothing to publish: no approved candidates and no override changes')
+        observation_store = load_observations(root)
+        pending_observations = [o for o in observation_store['observations'] if _observation_pending(o)]
+        observations_changed = _apply_observations(entries, observation_store['observations'])
+        if not approved and not overrides_changed and not observations_changed:
+            if pending_observations:
+                # Already reflected (or moot): clear the pending marks so
+                # the store cannot wedge every later publish.
+                save_observations(root, observation_store)
+            raise TransferError('nothing to publish: no approved candidates, override changes, or pending observations')
         canonical = {'schema_version': SCHEMA_VERSION, 'entries': entries, 'published_at': now()}
-        origins = [{'store': 'local', 'sources': sorted({c['source_id'] for c in approved})} ]
+        origins = [{'store': 'local', 'sources': sorted(
+            {c['source_id'] for c in approved} | {o['source_id'] for o in pending_observations})}]
         blobs, titles = _export_blobs(canonical, origins)
-        audit(canonical, blobs)
         canonical_payload = json.dumps(canonical, ensure_ascii=True).encode()
         if len(canonical_payload) > 32 * 1024 * 1024:
             raise TransferError('canonical catalog oversized')
         blobs['canonical.json'] = canonical_payload
+        # provenance.json is part of the receipt manifest like every other
+        # exported file. It lists the hashes of the files it describes -
+        # everything except itself - so coverage is complete without
+        # circular hashing; the receipt then hashes provenance.json too.
+        described = {name: hashlib.sha256(value).hexdigest() for name, value in sorted(blobs.items())}
+        blobs['provenance.json'] = json.dumps(
+            {'stores': origins, 'files': described, 'titles': titles},
+            ensure_ascii=True, sort_keys=True).encode()
+        audit(canonical, blobs)
         manifest = {name: hashlib.sha256(value).hexdigest() for name, value in sorted(blobs.items())}
         key = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         snapshots = root / 'snapshots'
@@ -1036,6 +1281,11 @@ def publish(root, *, audit=None):
             existing = catalog.bounded_json(destination / 'snapshot.json', 8 * 1024 * 1024)
             if existing.get('files') != manifest:
                 raise TransferError('immutable local snapshot changed; refusing overwrite')
+            for name, digest in manifest.items():
+                leaf = destination / name
+                if leaf.is_symlink() or leaf.is_junction() or not leaf.is_file() \
+                        or hashlib.sha256(catalog.bounded_bytes(leaf, 32 * 1024 * 1024)).hexdigest() != digest:
+                    raise TransferError(f'immutable local snapshot changed: {name}; refusing reuse')
         else:
             stage = Path(tempfile.mkdtemp(prefix='stage-', dir=snapshots))
             try:
@@ -1043,10 +1293,10 @@ def publish(root, *, audit=None):
                     target = stage / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(value)
-                _atomic_json(stage / 'provenance.json', {'stores': origins, 'files': manifest, 'titles': titles})
                 _atomic_json(stage / 'snapshot.json', receipt)
                 os.rename(stage, destination)
             except Exception:
+                shutil.rmtree(stage, ignore_errors=True)
                 raise
         pointer = {'schema_version': SCHEMA_VERSION, 'snapshot': key,
                    'sha256': hashlib.sha256((destination / 'snapshot.json').read_bytes()).hexdigest()}
@@ -1058,9 +1308,15 @@ def publish(root, *, audit=None):
             candidate['status'] = 'published'
             candidate['published_snapshot'] = key
         save_candidates(root, store)
+        if pending_observations:
+            for observation in pending_observations:
+                observation['applied_snapshot'] = key
+            save_observations(root, observation_store)
         return {'snapshot': key, 'titles': titles, 'entries': len(entries),
                 'applied': [c['candidate_id'] for c in approved],
-                'overrides_changed': overrides_changed, 'directory': str(destination)}
+                'overrides_changed': overrides_changed,
+                'observations_applied': len(pending_observations),
+                'directory': str(destination)}
 
 
 def rollback(root):
@@ -1085,9 +1341,12 @@ def status(root):
     counts = {}
     for candidate in store['candidates']:
         counts[candidate['status']] = counts.get(candidate['status'], 0) + 1
+    observations = load_observations(root)['observations']
     result = {'root': str(root),
               'sources': [{'id': s['id'], 'name': s['name'], 'enabled': s['enabled'], 'adapter': s['adapter']} for s in registry['sources']],
-              'candidates': counts, 'current': None, 'previous': None}
+              'candidates': counts, 'current': None, 'previous': None,
+              'observations': {'recorded': len(observations),
+                               'pending': sum(1 for o in observations if _observation_pending(o))}}
     for label, name in (('current', 'current.json'), ('previous', 'previous.json')):
         pointer = _pointer(root, name)
         if pointer is not None:
@@ -1126,6 +1385,7 @@ def main(argv=None):
     listing = commands.add_parser('candidates')
     listing.add_argument('--status')
     commands.add_parser('diff')
+    commands.add_parser('observations')
     for name in ('approve', 'reject', 'defer'):
         decision = commands.add_parser(name)
         decision.add_argument('candidate_id', nargs='?')
@@ -1159,6 +1419,8 @@ def main(argv=None):
             print(json.dumps(redact(rows), indent=2))
         elif args.command == 'diff':
             print(render_diff(compute_diff(root)))
+        elif args.command == 'observations':
+            print(json.dumps(redact(load_observations(root)), indent=2))
         elif args.command in ('approve', 'reject', 'defer'):
             target = 'all' if args.all else args.candidate_id
             if not target:
