@@ -395,6 +395,12 @@ def build(overdrive, cache=CACHE, *, use_delta=True, blackbox_data=None):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['local']:
+        # Independent local catalog (issue #5 Phase 1): its own subcommand
+        # tree lives in ps5_local_catalog; refresh/build parsing is untouched.
+        from ps5_local_catalog import main as local_main
+        return local_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['refresh', 'build'])
     parser.add_argument('store', nargs='?', choices=['blackbox', 'orbit', 'overdrive', 'blackbox-delta', 'all'], default='all')
