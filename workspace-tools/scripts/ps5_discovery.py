@@ -253,6 +253,20 @@ def _link_freshness(claims):
     return max((c.get('last_at', '') for c in claims), default='')
 
 
+def _evidence_size(payload):
+    """Byte length of `payload` as _atomic_json will actually persist
+    it: indented JSON, ensure_ascii=False, UTF-8, a trailing newline,
+    and text-mode newline translation on platforms whose linesep is
+    not '\\n'. The byte cap is enforced against THIS size - a compact
+    dumps() would undercount by the indentation and escaping delta
+    and could persist a file above the cap."""
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + '\n'
+    size = len(text.encode('utf-8'))
+    if os.linesep != '\n':
+        size += text.count('\n') * (len(os.linesep.encode('utf-8')) - 1)
+    return size
+
+
 def _trim_evidence(stored):
     """Enforce the evidence bounds across ALL dimensions: total link
     identities (counted nested, not per record group), claims per
@@ -260,28 +274,55 @@ def _trim_evidence(stored):
     is explicit and recency-based: the least-recently-observed links
     are evicted first (whole record groups only when every link in
     them is stale); eviction is the documented trade-off of a bounded
-    review store, never a silent per-claim edit."""
-    total_links = sum(len(group) for group in stored.values())
+    review store, never a silent per-claim edit.
 
-    def evict_oldest_link():
-        victim = None
-        for rid, group in stored.items():
-            for link_id, claims in group.items():
-                fresh = _link_freshness(claims)
-                if victim is None or fresh < victim[0]:
-                    victim = (fresh, rid, link_id)
-        if victim is None:
-            return False
-        _, rid, link_id = victim
+    Single pass: each link's freshness is computed once and the links
+    are ranked by it, instead of rescanning every remaining link per
+    eviction - that rescan was quadratic and cost ~310 s on a 29k-link
+    document. Tie semantics are preserved EXACTLY from the rescan
+    algorithm: among links of equal freshness, the one encountered
+    first (record-group insertion order, then link insertion order)
+    is evicted first, so the ranking key is (freshness, encounter
+    index). The evicted set is a prefix of that ordering: the shortest
+    prefix satisfying the link cap, then extended only as far as the
+    byte cap requires (binary search, so the byte bound also evicts
+    the minimum number of oldest links). Caps and the persisted shape
+    are unchanged."""
+    ordered = []
+    for rid, group in stored.items():
+        for link_id, claims in group.items():
+            ordered.append((_link_freshness(claims), len(ordered), rid, link_id))
+    ordered.sort()
+    total_links = len(ordered)
+    evict = max(0, total_links - MAX_EVIDENCE_LINKS)
+
+    def retained_size(count):
+        """Persisted byte size after evicting the `count` oldest links."""
+        gone = {(rid, link_id) for _fresh, _idx, rid, link_id in ordered[:count]}
+        retained = {
+            rid: {link_id: claims for link_id, claims in group.items()
+                  if (rid, link_id) not in gone}
+            for rid, group in stored.items()}
+        retained = {rid: group for rid, group in retained.items() if group}
+        return _evidence_size(retained)
+
+    if evict < total_links and retained_size(evict) > MAX_EVIDENCE_BYTES:
+        # retained_size is non-increasing in the eviction count, and
+        # evicting everything leaves '{}'; find the smallest count
+        # that also satisfies the byte cap.
+        lo, hi = evict, total_links
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if retained_size(mid) > MAX_EVIDENCE_BYTES:
+                lo = mid
+            else:
+                hi = mid
+        evict = hi
+
+    for _fresh, _idx, rid, link_id in ordered[:evict]:
         del stored[rid][link_id]
         if not stored[rid]:
             del stored[rid]
-        return True
-
-    while total_links > MAX_EVIDENCE_LINKS and evict_oldest_link():
-        total_links -= 1
-    while len(json.dumps(stored)) > MAX_EVIDENCE_BYTES and evict_oldest_link():
-        pass
     return stored
 
 

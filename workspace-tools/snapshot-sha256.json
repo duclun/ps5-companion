@@ -30,8 +30,8 @@
     "ps5-lock.ps1": "be32edf49b8831dc2f78508d86859a1b07f3b35f7ff2e49ec5b75f6a48459122",
     "scripts/ps5_lock.py": "c223a2bd9a2dfe62897182e38094c9dccdf1c358b9dc2b5405e4529fa5afd4be",
     "scripts/test_ps5_lock.py": "24fd3cf00ec9a29538ae36110d98f88b10939704a033b144ba8759daa73199b0",
-    "scripts/ps5_discovery.py": "a18c5296ef02866c92fe526d4e280897f36bd6f0840b42e3dc9895063432a9f7",
-    "scripts/test_ps5_discovery.py": "684cf00c1e53707c0733b792afe4e93294c0443531b68a66f97c86e0d7a4423d",
+    "scripts/ps5_discovery.py": "fde0cd66b9bac6e370e8fdb68e02e15da1c8fb528240387afacacf32f8518e0c",
+    "scripts/test_ps5_discovery.py": "76f2013f50522ad17e47b913c23bbbc0362fb9c690cc510c7acedb31638fb2b9",
     "scripts/ps5_pegasus.py": "d209c2112636238761247232511886fcc02ab694e455ba9780ebe19a293ad0cd",
     "scripts/test_ps5_pegasus.py": "2bc70cef6f4bbca9e8253348a9e8fe24417b62709340e6804cae508617ad5825",
     "scripts/fixtures/pegasus-dlps-trimmed.json": "abb8e65e13b2e1bd232231dbcdf8042614da8318a8ada36673a67a1dc34d8228"

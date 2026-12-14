@@ -3,12 +3,15 @@
 Everything runs offline: FixtureTransport replays scripted responses, and
 one integration test uses a loopback HTTP server. No live source, no game
 downloads."""
+import copy
 import json
 from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -821,6 +824,131 @@ class TestReReviewRegressions(DiscoveryCase):
         claim = stored['pegasus:PPSA12345:USA:base']['sha256:beef'][0]
         self.assertLessEqual(len(claim['retrievals']), discovery.MAX_RETRIEVALS_PER_CLAIM)
         self.assertEqual(claim['last_run'], 'run-11')
+
+    def test_trim_evidence_matches_naive_eviction(self):
+        # The single-pass trim must retain exactly what the original
+        # rescan-per-eviction algorithm retained, under both caps
+        # (distinct freshness, so tie-breaking cannot diverge).
+        def naive(stored, max_links, max_bytes):
+            def evict_oldest():
+                victim = None
+                for rid, group in stored.items():
+                    for link_id, claims in group.items():
+                        fresh = discovery._link_freshness(claims)
+                        if victim is None or fresh < victim[0]:
+                            victim = (fresh, rid, link_id)
+                if victim is None:
+                    return False
+                _fresh, rid, link_id = victim
+                del stored[rid][link_id]
+                if not stored[rid]:
+                    del stored[rid]
+                return True
+
+            total = sum(len(group) for group in stored.values())
+            while total > max_links and evict_oldest():
+                total -= 1
+            # The reference sizes with the writer's real persisted
+            # bytes (indented, ensure_ascii=False, UTF-8 + newline),
+            # not a compact dumps - the pre-fix algorithm used the
+            # compact size and could persist files above the cap, so
+            # byte-dominated retained sets legitimately differ from
+            # that buggy behavior; link-count behavior is unchanged.
+            while discovery._evidence_size(stored) > max_bytes and evict_oldest():
+                pass
+            return stored
+
+        stored = {}
+        for i in range(60):
+            rid = f'record-{i % 7}'
+            # Deterministic shuffle of distinct freshness values.
+            fresh = f'2026-12-14T00:{(i * 37) % 60:02d}:00+00:00'
+            stored.setdefault(rid, {})[f'sha256:{i:064x}'] = [
+                {'label': f'L{i}', 'url': f'https://example.test/{i}',
+                 'last_at': fresh}]
+        for max_links, max_bytes in ((25, 10 ** 9), (10 ** 9, 3000), (25, 3000)):
+            with self.subTest(max_links=max_links, max_bytes=max_bytes):
+                expected = naive(copy.deepcopy(stored), max_links, max_bytes)
+                with mock.patch.object(
+                        discovery, 'MAX_EVIDENCE_LINKS', max_links), \
+                        mock.patch.object(
+                            discovery, 'MAX_EVIDENCE_BYTES', max_bytes):
+                    actual = discovery._trim_evidence(copy.deepcopy(stored))
+                self.assertEqual(actual, expected)
+
+    def test_trim_evidence_ties_keep_encounter_order(self):
+        # Equal freshness: the rescan algorithm evicted the FIRST
+        # encountered link, so retention must keep the later ones in
+        # insertion order - NOT the lexicographically largest IDs.
+        stored = {'record-1': {
+            link_id: [{'label': 'L', 'url': 'https://example.test/x',
+                       'last_at': '2026-12-14T00:00:00+00:00'}]
+            for link_id in ('sha256:dddd', 'sha256:bbbb',
+                            'sha256:aaaa', 'sha256:cccc')}}
+        with mock.patch.object(discovery, 'MAX_EVIDENCE_LINKS', 2):
+            trimmed = discovery._trim_evidence(stored)
+        self.assertEqual(sorted(trimmed['record-1']),
+                         ['sha256:aaaa', 'sha256:cccc'])
+
+    def test_trim_evidence_scales_to_live_document_size(self):
+        # Issue #14 regression: 29,125 links (the live DLPS document's
+        # evidence set) took ~310 s with the quadratic trim. The
+        # single-pass trim keeps the newest 5,000 in well under the
+        # run budget; the bound here is generous for slow CI.
+        stored = {}
+        for i in reversed(range(29125)):
+            rid = f'record-{i % 2237}'
+            stored.setdefault(rid, {})[f'sha256:{i:064x}'] = [
+                {'last_at': f'2026-12-14T00:00:00.{i:06d}+00:00'}]
+        start = time.perf_counter()
+        with mock.patch.object(discovery, '_link_freshness',
+                               wraps=discovery._link_freshness) as freshness:
+            trimmed = discovery._trim_evidence(stored)
+        elapsed = time.perf_counter() - start
+        # The complexity guarantee, asserted directly: freshness is
+        # computed exactly once per link (the quadratic algorithm
+        # needed ~sum over evictions of the remaining store).
+        self.assertEqual(freshness.call_count, 29125)
+        retained = {link_id for group in trimmed.values() for link_id in group}
+        self.assertEqual(
+            retained,
+            {f'sha256:{i:064x}' for i in range(29125 - 5000, 29125)})
+        self.assertLess(elapsed, 10.0)
+
+    def test_evidence_byte_cap_enforced_on_persisted_bytes(self):
+        # Byte-dominated trimming through the real writer: the file on
+        # disk must fit the cap, for ASCII and multibyte labels alike.
+        def entry(i, label):
+            return {'link_id': f'sha256:{i:064x}', 'label': label,
+                    'url': f'https://example.test/{i}'}
+
+        for label in ('A' * 550, 'é🎮' * 200):
+            with self.subTest(label=label[:2]):
+                evidence = {f'record-{g}': [entry(g * 100 + i, label)
+                                             for i in range(100)]
+                            for g in range(30)}
+                with mock.patch.object(discovery, 'MAX_EVIDENCE_BYTES', 200_000), \
+                        mock.patch.object(discovery, 'MAX_EVIDENCE_LINKS', 10 ** 9):
+                    discovery._save_evidence(self.root, 'pegasus-test', evidence,
+                                             'run-bytes', 'sha256:aaa')
+                path = (self.root / 'discovery' / 'pegasus-test'
+                        / 'pegasus-evidence.json')
+                self.assertLessEqual(path.stat().st_size, 200_000)
+                reloaded = json.loads(path.read_text(encoding='utf-8'))
+                self.assertLessEqual(discovery._evidence_size(reloaded), 200_000)
+                self.assertGreater(sum(len(g) for g in reloaded.values()), 0)
+
+    def test_evidence_oversized_newest_claim_still_fits_cap(self):
+        evidence = {'record-1': [
+            {'link_id': 'sha256:old', 'label': 'small',
+             'url': 'https://example.test/old'},
+            {'link_id': 'sha256:new', 'label': 'B' * 5000,
+             'url': 'https://example.test/new'}]}
+        with mock.patch.object(discovery, 'MAX_EVIDENCE_BYTES', 1000):
+            discovery._save_evidence(self.root, 'pegasus-test', evidence,
+                                     'run-big', 'sha256:bbb')
+        path = (self.root / 'discovery' / 'pegasus-test' / 'pegasus-evidence.json')
+        self.assertLessEqual(path.stat().st_size, 1000)
 
     def test_pegasus_schema_drift_is_refused(self):
         self._pegasus_source()
