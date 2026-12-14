@@ -76,11 +76,11 @@ MANAGED = {
     'scripts/ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': 'a18c5296ef02866c92fe526d4e280897f36bd6f0840b42e3dc9895063432a9f7'},
+        'new': '83691b1475ce8a3b2acda0918cec7f4b91d378e05e95702ad24f79c6a5cceaa9'},
     'scripts/test_ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': '684cf00c1e53707c0733b792afe4e93294c0443531b68a66f97c86e0d7a4423d'},
+        'new': '37c4feff2458c4373b320859de45cc61fa2f76aac40df29c1c781ba3efd6d6ef'},
 }
 MANIFEST = 'snapshot-sha256.json'
 

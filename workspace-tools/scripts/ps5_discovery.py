@@ -260,28 +260,55 @@ def _trim_evidence(stored):
     is explicit and recency-based: the least-recently-observed links
     are evicted first (whole record groups only when every link in
     them is stale); eviction is the documented trade-off of a bounded
-    review store, never a silent per-claim edit."""
-    total_links = sum(len(group) for group in stored.values())
+    review store, never a silent per-claim edit.
 
-    def evict_oldest_link():
-        victim = None
-        for rid, group in stored.items():
-            for link_id, claims in group.items():
-                fresh = _link_freshness(claims)
-                if victim is None or fresh < victim[0]:
-                    victim = (fresh, rid, link_id)
-        if victim is None:
-            return False
-        _, rid, link_id = victim
+    Single pass: each link's freshness is computed once and the links
+    are ranked by it, instead of rescanning every remaining link per
+    eviction - that rescan was quadratic and cost ~310 s on a 29k-link
+    document. Tie semantics are preserved EXACTLY from the rescan
+    algorithm: among links of equal freshness, the one encountered
+    first (record-group insertion order, then link insertion order)
+    is evicted first, so the ranking key is (freshness, encounter
+    index). The evicted set is a prefix of that ordering: the shortest
+    prefix satisfying the link cap, then extended only as far as the
+    byte cap requires (binary search, so the byte bound also evicts
+    the minimum number of oldest links). Caps and the persisted shape
+    are unchanged."""
+    ordered = []
+    for rid, group in stored.items():
+        for link_id, claims in group.items():
+            ordered.append((_link_freshness(claims), len(ordered), rid, link_id))
+    ordered.sort()
+    total_links = len(ordered)
+    evict = max(0, total_links - MAX_EVIDENCE_LINKS)
+
+    def retained_size(count):
+        """Serialized size after evicting the `count` oldest links."""
+        gone = {(rid, link_id) for _fresh, _idx, rid, link_id in ordered[:count]}
+        retained = {
+            rid: {link_id: claims for link_id, claims in group.items()
+                  if (rid, link_id) not in gone}
+            for rid, group in stored.items()}
+        retained = {rid: group for rid, group in retained.items() if group}
+        return len(json.dumps(retained))
+
+    if evict < total_links and retained_size(evict) > MAX_EVIDENCE_BYTES:
+        # retained_size is non-increasing in the eviction count, and
+        # evicting everything leaves '{}'; find the smallest count
+        # that also satisfies the byte cap.
+        lo, hi = evict, total_links
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if retained_size(mid) > MAX_EVIDENCE_BYTES:
+                lo = mid
+            else:
+                hi = mid
+        evict = hi
+
+    for _fresh, _idx, rid, link_id in ordered[:evict]:
         del stored[rid][link_id]
         if not stored[rid]:
             del stored[rid]
-        return True
-
-    while total_links > MAX_EVIDENCE_LINKS and evict_oldest_link():
-        total_links -= 1
-    while len(json.dumps(stored)) > MAX_EVIDENCE_BYTES and evict_oldest_link():
-        pass
     return stored
 
 
