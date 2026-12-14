@@ -1,0 +1,504 @@
+"""Phase 2A deployment tool for the independent local catalog (issue #9).
+
+Additive, guarded deployment of the merged Phase 2A files from this
+repository checkout into a deployed workspace-tools tree (the Windows
+laptop). The tool never touches anything outside the managed file set:
+
+  replace  scripts/ps5_local_catalog.py   (Phase 1 deployed -> Phase 2A)
+  replace  scripts/README.md              (Phase 1 deployed -> Phase 2A;
+                                           one approved deployed variant
+                                           is patched by appending the
+                                           Phase 2A section instead)
+  add      scripts/ps5_discovery.py       (new in Phase 2A)
+  add      scripts/test_ps5_discovery.py  (new in Phase 2A)
+
+Transactional rules:
+- Preflight validates everything before any mutation: source payloads
+  and their pins, target file states, and the target manifest (when
+  present it must parse; when absent the deployment proceeds without
+  manifest maintenance and says so - the maintained manifest is the
+  repository tool snapshot, see the runbook).
+- Deploy stages a backup of every original managed file plus a durable
+  mapping.json journal BEFORE replacing the first file, then applies
+  each file with an atomic write. An interruption leaves either an
+  untouched target or a usable rollback transaction - never a silent
+  half-state.
+- Rollback treats the mapping as untrusted input: schema, provenance,
+  exact target identity, permitted file set/actions and path
+  containment (no absolute/traversal/linked components) are validated,
+  and the ENTIRE plan is verified before any write - current content
+  must match the recorded post-deploy hashes (or an already-restored
+  state) and backup content the recorded pre-deploy hashes. Later user
+  edits make rollback REFUSE with every file left untouched. Manifest
+  restoration merges: only managed entries are restored, unrelated
+  later entries are preserved.
+
+Modes: preflight (report only), deploy (--dry-run reports the plan),
+rollback. Exit code 0 means the mode completed; 2 means refused.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import time
+
+# Upstream provenance: Phase 2A implementation head and its merge into
+# feat/reconciled-on-pr1 (PR #8). The deployed content must hash to NEW.
+SOURCE_COMMIT = 'b542d655cee64192f9b48bd83ffd7d49c101ba35'
+MERGE_COMMIT = 'bca4dc8775db7752da453580dbc1f54ab7ae4137'
+
+# The approved Phase 1 laptop deployment appended local documentation
+# to the README (hash below); that variant is preserved and receives
+# the Phase 2A section as an append (readme-phase2a-section.md), never
+# a wholesale replacement with the older upstream snapshot.
+APPROVED_README_VARIANT = 'b6ed21d11de6c554b37e8ca293271b448af7c561809456c2f7fd2d47e4e13474'
+DELTA_PATH = Path(__file__).resolve().parent / 'readme-phase2a-section.md'
+DELTA_SHA256 = '1fae6980ea7197ebd3b93de5ed5d40ab3b35219ee4b6f47a13842ab7f48054f4'
+
+MANAGED = {
+    'scripts/ps5_local_catalog.py': {
+        'action': 'replace',
+        'old': 'b638a373b2c85398c1deb2bb85617c1c6b11c424977f4aa14f6576d0ecae07a0',
+        'new': '84b7ca6b27ece7361d0bfa6213bc6edbf88b487b127215b62b54bb731a74ed40'},
+    'scripts/README.md': {
+        'action': 'replace',
+        'old': 'a5e40d63c271f426954fba6f13d9f704c1e8ad90770e8a9dea6d81295ff41549',
+        'new': '02d457905610ac820a94f0e0a6028394779c7d99ffeecfd31e7b99ab3805c0f1',
+        'old_variants': {APPROVED_README_VARIANT: 'append-delta'}},
+    'scripts/ps5_discovery.py': {
+        'action': 'add',
+        'old': None,
+        'new': 'de8a9edf629ad448cb605c2b9bc87ecc21d76367e30b212868e45ac8d7799800'},
+    'scripts/test_ps5_discovery.py': {
+        'action': 'add',
+        'old': None,
+        'new': '796826ea2d28a2d4331ba49932ff0ff9403c41e4f98c4b73f818cf47d8168ec5'},
+}
+MANIFEST = 'snapshot-sha256.json'
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def repo_root():
+    return Path(__file__).resolve().parents[1]
+
+
+def _atomic_write(path, data):
+    tmp = path.with_name(path.name + '.phase2a-tmp')
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _load_manifest(target):
+    """(manifest_dict, None) or (None, problem). Absent manifest is a
+    documented state, returned as ({}, None) with presence tracked by
+    the caller."""
+    manifest_path = target / MANIFEST
+    if not manifest_path.exists():
+        return None, None
+    try:
+        manifest = json.loads(manifest_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f'{MANIFEST}: present but unreadable/malformed ({exc}); refusing'
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('files'), dict):
+        return None, f'{MANIFEST}: unexpected shape (no files mapping); refusing'
+    # The managed entries are journaled verbatim at deploy time and the
+    # rollback validator requires each to be null or a SHA-256 - so the
+    # same rule is enforced here, before any transaction exists.
+    # Unrelated entries are not inspected and are preserved as-is.
+    for rel in MANAGED:
+        value = manifest['files'].get(rel)
+        if value is not None and not _is_hash(value):
+            return None, (f'{MANIFEST}: managed entry for {rel} is neither absent '
+                          'nor a SHA-256; refusing')
+    return manifest, None
+
+
+def _delta_bytes():
+    data = DELTA_PATH.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DELTA_SHA256:
+        raise ValueError('the Phase 2A README section file does not match its pin')
+    return data
+
+
+def _readme_state(target_file, spec):
+    """Classify a target README: the appended approved variant is a
+    deterministic already-deployed state - the file must end with the
+    exact pinned delta and the preceding bytes must hash to the exact
+    approved variant. Anything else is not recognized."""
+    data = target_file.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest == spec['old']:
+        return 'phase1'
+    if digest == spec['new']:
+        return 'deployed'
+    if digest in spec.get('old_variants', {}):
+        return 'variant'
+    try:
+        delta = _delta_bytes()
+    except (OSError, ValueError):
+        return None
+    if data.endswith(delta) and \
+            hashlib.sha256(data[:-len(delta)]).hexdigest() == APPROVED_README_VARIANT:
+        return 'variant-deployed'
+    return None
+
+
+def preflight(target):
+    """Return (problems, plan): plan rows are (rel, action, state)."""
+    problems, plan = [], []
+    source = repo_root()
+    for rel, spec in MANAGED.items():
+        source_file = source / rel
+        if not source_file.exists() or sha256(source_file) != spec['new']:
+            problems.append(f'source checkout does not hold the Phase 2A content for {rel}')
+            continue
+        target_file = target / rel
+        if spec['action'] == 'replace' and rel == 'scripts/README.md':
+            if not target_file.exists():
+                problems.append(f'{rel}: missing from target (expected the Phase 1 deployed file)')
+                continue
+            state = _readme_state(target_file, spec)
+            if state == 'phase1':
+                plan.append((rel, 'replace', 'phase1 -> phase2a'))
+            elif state == 'deployed':
+                plan.append((rel, 'replace', 'already phase2a'))
+            elif state == 'variant':
+                plan.append((rel, 'append-delta', 'approved deployed variant -> append phase2a section'))
+            elif state == 'variant-deployed':
+                plan.append((rel, 'append-delta', 'approved variant already deployed (section appended)'))
+            else:
+                problems.append(f'{rel}: unexpected local change (hash matches neither the '
+                                'Phase 1 deployed nor the Phase 2A content); refusing to overwrite')
+            continue
+        if spec['action'] == 'replace':
+            if not target_file.exists():
+                problems.append(f'{rel}: missing from target (expected the Phase 1 deployed file)')
+            elif sha256(target_file) == spec['old']:
+                plan.append((rel, 'replace', 'phase1 -> phase2a'))
+            elif sha256(target_file) == spec['new']:
+                plan.append((rel, 'replace', 'already phase2a'))
+            else:
+                problems.append(f'{rel}: unexpected local change (hash matches neither the '
+                                'Phase 1 deployed nor the Phase 2A content); refusing to overwrite')
+        else:
+            if not target_file.exists():
+                plan.append((rel, 'add', 'absent -> phase2a'))
+            elif sha256(target_file) == spec['new']:
+                plan.append((rel, 'add', 'already phase2a'))
+            else:
+                problems.append(f'{rel}: a different file already exists at the add path; refusing')
+    _manifest, problem = _load_manifest(target)
+    if problem:
+        problems.append(problem)
+    return problems, plan
+
+
+def cmd_preflight(args):
+    problems, plan = preflight(args.target)
+    for rel, action, state in plan:
+        print(f'  {action:12} {rel}  ({state})')
+    if not (args.target / MANIFEST).exists():
+        print(f'  note         {MANIFEST} absent at the target root - deployment proceeds '
+              'without manifest maintenance (the maintained manifest is the repository '
+              'tool snapshot; see the runbook)')
+    for problem in problems:
+        print(f'REFUSED: {problem}')
+    print('preflight:', 'OK - deployment may proceed' if not problems else 'FAILED')
+    return 0 if not problems else 2
+
+
+def cmd_deploy(args):
+    problems, plan = preflight(args.target)
+    if problems:
+        for problem in problems:
+            print(f'REFUSED: {problem}')
+        return 2
+    if args.dry_run:
+        print('dry-run plan (no writes):')
+        for rel, action, state in plan:
+            print(f'  {action:12} {rel}  ({state})')
+        if (args.target / MANIFEST).exists():
+            print('  update       snapshot-sha256.json entries for the managed files only')
+        else:
+            print('  note         no target manifest - none will be created or updated')
+        return 0
+    source = repo_root()
+    # Precompute and validate EVERY payload and its intended post hash
+    # before any mutation, including the derived README variant, so the
+    # prepared journal already knows every reachable state.
+    payloads = {}
+    try:
+        for rel, _action, state in plan:
+            target_file = args.target / rel
+            if state.startswith('approved deployed variant ->'):
+                payloads[rel] = target_file.read_bytes() + _delta_bytes()
+            elif state.startswith('approved variant already deployed'):
+                payloads[rel] = target_file.read_bytes()
+            else:
+                payloads[rel] = (source / rel).read_bytes()
+                if hashlib.sha256(payloads[rel]).hexdigest() != MANAGED[rel]['new']:
+                    print(f'REFUSED: source payload for {rel} does not match its pin')
+                    return 2
+    except (OSError, ValueError) as exc:
+        print(f'REFUSED: cannot prepare payloads: {exc}')
+        return 2
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    backup = args.target / f'.phase2a-backup-{stamp}'
+    suffix = 2
+    while backup.exists():
+        backup = args.target / f'.phase2a-backup-{stamp}-{suffix}'
+        suffix += 1
+    backup.mkdir(parents=True)
+    manifest, _problem = _load_manifest(args.target)
+    mapping = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'status': 'prepared',
+               'source_commit': SOURCE_COMMIT, 'merge_commit': MERGE_COMMIT,
+               'target': str(args.target), 'files': {},
+               'manifest': {'present': manifest is not None,
+                            'pre_entries': {rel: (manifest['files'].get(rel) if manifest else None)
+                                            for rel in MANAGED}}}
+    # Stage backups and the durable journal BEFORE the first mutation.
+    for rel, _action, state in plan:
+        target_file = args.target / rel
+        spec = MANAGED[rel]
+        mode = 'append-delta' if state.startswith('approved') else spec['action']
+        pre = sha256(target_file) if target_file.exists() else None
+        if target_file.exists():
+            saved = backup / rel
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target_file, saved)
+        mapping['files'][rel] = {'action': spec['action'], 'mode': mode,
+                                 'pre_sha256': pre,
+                                 'post_sha256': hashlib.sha256(payloads[rel]).hexdigest(),
+                                 'backup_copy': rel if pre else None}
+    journal = backup / 'mapping.json'
+    _atomic_write(journal, (json.dumps(mapping, indent=2) + '\n').encode())
+    # Self-check: the prepared journal must pass the rollback validator
+    # before the first payload lands, so the tool can never create a
+    # transaction its own recovery would refuse.
+    _check, journal_problems = _validate_mapping(
+        type('Args', (), {'target': args.target, 'backup': backup})())
+    if journal_problems:
+        for problem in journal_problems:
+            print(f'REFUSED: prepared journal failed validation: {problem}')
+        return 2
+    try:
+        for rel, _action, _state in plan:
+            info = mapping['files'][rel]
+            _atomic_write(args.target / rel, payloads[rel])
+            assert sha256(args.target / rel) == info['post_sha256']
+            _atomic_write(journal, (json.dumps(mapping, indent=2) + '\n').encode())
+        if manifest is not None:
+            for rel in MANAGED:
+                manifest['files'][rel] = mapping['files'][rel]['post_sha256']
+            _atomic_write(args.target / MANIFEST,
+                          (json.dumps(manifest, indent=2) + '\n').encode())
+        mapping['status'] = 'complete'
+        _atomic_write(journal, (json.dumps(mapping, indent=2) + '\n').encode())
+    except Exception as exc:
+        print(f'DEPLOY INTERRUPTED: {exc}')
+        print(f'a usable rollback transaction is journaled at {backup}')
+        print(f'roll back with: deploy_phase2a.py rollback --target {args.target} --backup {backup}')
+        return 2
+    print(f'deployed Phase 2A ({SOURCE_COMMIT[:7]} via merge {MERGE_COMMIT[:7]})')
+    print(f'backup + rollback mapping: {backup}')
+    for rel, info in mapping['files'].items():
+        print(f"  {info['mode']:12} {rel}  post={info['post_sha256'][:16]}")
+    if manifest is None:
+        print('  note         no target manifest existed - none created (see runbook)')
+    return 0
+
+
+def _contained(base, candidate):
+    base = Path(base).resolve()
+    resolved = Path(candidate).resolve()
+    return resolved == base or base in resolved.parents
+
+
+def _has_link_component(base, candidate):
+    path = Path(base)
+    for part in Path(candidate).parts:
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
+
+
+def _is_hash(value):
+    return isinstance(value, str) and len(value) == 64 and \
+        all(char in '0123456789abcdef' for char in value)
+
+
+def _validate_mapping(args):
+    """Return (mapping, problems) - the mapping is untrusted input, so
+    its full schema and semantic relationships are validated: exact
+    file set, hash shapes, action/mode combinations, a mandatory backup
+    bound to the expected file for any non-null pre-state, and manifest
+    metadata shape. Classification at rollback time follows the
+    validated action + pre-state, never field truthiness."""
+    problems = []
+    try:
+        mapping = json.loads((args.backup / 'mapping.json').read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, [f'mapping unreadable/malformed: {exc}']
+    if not isinstance(mapping, dict):
+        return None, ['mapping is not an object']
+    if mapping.get('source_commit') != SOURCE_COMMIT or mapping.get('merge_commit') != MERGE_COMMIT:
+        problems.append('mapping provenance does not match this tool (wrong transaction)')
+    if mapping.get('target') != str(args.target):
+        problems.append('mapping was written for a different target; refusing')
+    if mapping.get('status') not in ('prepared', 'complete'):
+        problems.append('mapping has an unknown transaction status')
+    files = mapping.get('files')
+    if not isinstance(files, dict) or set(files) != set(MANAGED):
+        problems.append('mapping file set is not exactly the managed set')
+        files = files if isinstance(files, dict) else {}
+    manifest_meta = mapping.get('manifest')
+    if not isinstance(manifest_meta, dict) or not isinstance(manifest_meta.get('present'), bool) or \
+            not isinstance(manifest_meta.get('pre_entries'), dict) or \
+            set(manifest_meta.get('pre_entries', {})) != set(MANAGED) or \
+            any(not (value is None or _is_hash(value))
+                for value in manifest_meta.get('pre_entries', {}).values()):
+        problems.append('mapping manifest metadata is malformed')
+    for rel, info in files.items():
+        if rel not in MANAGED:
+            continue
+        spec = MANAGED[rel]
+        if not isinstance(info, dict):
+            problems.append(f'{rel}: entry is not an object')
+            continue
+        if info.get('action') != spec['action']:
+            problems.append(f'{rel}: unexpected action in mapping')
+            continue
+        mode = info.get('mode')
+        if mode != spec['action'] and not (mode == 'append-delta' and rel == 'scripts/README.md'):
+            problems.append(f'{rel}: unexpected mode in mapping')
+            continue
+        pre, post = info.get('pre_sha256'), info.get('post_sha256')
+        if not _is_hash(post):
+            problems.append(f'{rel}: post-deploy hash missing or malformed')
+        if pre is not None and not _is_hash(pre):
+            problems.append(f'{rel}: pre-deploy hash malformed')
+        copy_rel = info.get('backup_copy')
+        if pre is not None:
+            # Any existing pre-state REQUIRES a backup bound to this file.
+            if copy_rel != rel:
+                problems.append(f'{rel}: backup_copy must name the managed file itself '
+                                'when a pre-state exists')
+                continue
+            copy_path = Path(copy_rel)
+            if copy_path.is_absolute() or '..' in copy_path.parts:
+                problems.append(f'{rel}: backup_copy escapes the backup directory')
+            elif not _contained(args.backup, args.backup / copy_rel) or \
+                    _has_link_component(args.backup, copy_rel):
+                problems.append(f'{rel}: backup_copy is not contained in the backup directory')
+            elif not (args.backup / copy_rel).exists():
+                problems.append(f'{rel}: backup copy missing')
+            elif sha256(args.backup / copy_rel) != pre:
+                problems.append(f'{rel}: backup content does not match the recorded pre-deploy hash')
+        elif copy_rel is not None:
+            problems.append(f'{rel}: backup_copy present without a pre-state')
+        target_file = args.target / rel
+        if not _contained(args.target, target_file) or _has_link_component(args.target, rel):
+            problems.append(f'{rel}: target path is not contained in the target tree')
+    return (mapping if not problems else None), problems
+
+
+def cmd_rollback(args):
+    mapping, problems = _validate_mapping(args)
+    if problems:
+        for problem in problems:
+            print(f'REFUSED: {problem}')
+        return 2
+    # Verify the ENTIRE plan before any write.
+    restores, removals = [], []
+    for rel, info in mapping['files'].items():
+        target_file = args.target / rel
+        current = sha256(target_file) if target_file.exists() else None
+        if current == info['post_sha256']:
+            # Classification follows the validated action + pre-state:
+            # a backup exists exactly when a pre-state existed; removal
+            # is only for added files that had no pre-state.
+            if info['backup_copy'] is not None:
+                restores.append(rel)
+            elif info['action'] == 'add' and info['pre_sha256'] is None:
+                removals.append(rel)
+            else:
+                print(f'REFUSED: {rel} journal entry is internally inconsistent')
+                return 2
+        elif current == info['pre_sha256']:
+            pass  # already restored
+        else:
+            print(f'REFUSED: {rel} has changed since deployment '
+                  '(matches neither the post-deploy nor the pre-deploy hash); '
+                  'no file has been modified')
+            return 2
+    manifest_plan = None
+    manifest, problem = _load_manifest(args.target)
+    if problem:
+        print(f'REFUSED: {problem}')
+        return 2
+    if mapping['manifest']['present']:
+        if manifest is None:
+            print('REFUSED: the manifest existed at deploy time but is now absent')
+            return 2
+        for rel in MANAGED:
+            current_entry = manifest['files'].get(rel)
+            if current_entry not in (mapping['files'][rel]['post_sha256'],
+                                     mapping['manifest']['pre_entries'][rel]):
+                print(f'REFUSED: manifest entry for {rel} changed since deployment; '
+                      'no file has been modified')
+                return 2
+        manifest_plan = manifest
+    for rel in restores:
+        _atomic_write(args.target / rel, (args.backup / mapping['files'][rel]['backup_copy']).read_bytes())
+        print(f'  restored {rel}')
+    for rel in removals:
+        (args.target / rel).unlink(missing_ok=True)
+        print(f'  removed added file {rel}')
+    if manifest_plan is not None:
+        for rel in MANAGED:
+            pre_entry = mapping['manifest']['pre_entries'][rel]
+            if pre_entry is None:
+                manifest_plan['files'].pop(rel, None)
+            else:
+                manifest_plan['files'][rel] = pre_entry
+        _atomic_write(args.target / MANIFEST,
+                      (json.dumps(manifest_plan, indent=2) + '\n').encode())
+        print('  restored managed manifest entries (unrelated entries preserved)')
+    print('rollback complete; verify with preflight')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback'])
+    parser.add_argument('--target', type=Path, required=True,
+                        help='the deployed workspace-tools directory')
+    parser.add_argument('--backup', type=Path, help='backup directory (rollback mode)')
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args(argv)
+    args.target = args.target.resolve()
+    if not (args.target / 'scripts').exists():
+        print(f'REFUSED: {args.target} does not look like a workspace-tools tree (no scripts/)')
+        return 2
+    if args.mode == 'preflight':
+        return cmd_preflight(args)
+    if args.mode == 'deploy':
+        return cmd_deploy(args)
+    if not args.backup:
+        print('REFUSED: rollback requires --backup')
+        return 2
+    args.backup = args.backup.resolve()
+    return cmd_rollback(args)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
