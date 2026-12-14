@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import ps5_catalog as catalog
+import ps5_download as download
 import ps5_local_catalog as local
 from pragmata_transfer import TransferError
 
@@ -264,6 +265,144 @@ class LocalCatalogTests(unittest.TestCase):
         self.assertIn('REDACTED', rendered)
         candidates_text = json.dumps(local.redact(local.load_candidates(self.root)))
         self.assertNotIn('SECRETVALUE', candidates_text)
+
+    # --------------------------------------- review regressions (PR #6)
+
+    def approve_all_pending(self):
+        for candidate in local.load_candidates(self.root)['candidates']:
+            if candidate['status'] == 'pending':
+                local.decide(self.root, candidate['candidate_id'], 'approved')
+
+    def test_regional_variants_export_unique_release_ids(self):
+        _, published = self.import_and_publish(fixture([record(), record(region='USA')]))
+        rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({row['id'] for row in rows}), 2)
+        if not CLI.is_file():
+            self.skipTest('release CLI not built')
+        sources = subprocess.run([str(CLI), 'sources', 'PPSA00001', '--catalog-dir', published['directory']],
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(sources.returncode, 0, sources.stderr)
+
+    def test_dlc_and_update_categories_never_enter_base_game_selection(self):
+        records = [record(),
+                   record(kind='dlc', title='Synthetic Game DLC', requires={'title_id': 'PPSA00001'},
+                          sources=[source(url='https://example.test/asset.zip', filename='asset.zip')]),
+                   record(kind='update', title='Synthetic Game Update', requires={'title_id': 'PPSA00001'},
+                          sources=[source(url='https://example.test/patch.zip', filename='patch.zip', version='1.1')])]
+        _, published = self.import_and_publish(fixture(records))
+        rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
+        by_kind = {row['kind']: row for row in rows}
+        self.assertEqual(by_kind['dlc']['category'], 'dlc')
+        self.assertEqual(by_kind['update']['category'], 'update')
+        selected = {row['url'] for group in download.candidates(rows) for row in group}
+        self.assertIn('https://example.test/game.zip', selected)
+        self.assertNotIn('https://example.test/asset.zip', selected)
+        self.assertNotIn('https://example.test/patch.zip', selected)
+
+    def test_contradictory_kind_and_category_is_rejected(self):
+        dlc_as_game = fixture([record(kind='dlc', title='DLC', requires={'title_id': 'PPSA00001'},
+                                      sources=[source(category='game')])])
+        with self.assertRaises(TransferError):
+            local.import_file(self.root, self.write_import(dlc_as_game))
+        base_as_dlc = fixture([record(sources=[source(category='dlc')])])
+        with self.assertRaises(TransferError):
+            local.import_file(self.root, self.write_import(base_as_dlc))
+
+    def test_second_source_provenance_survives_publish_and_single_source_tombstone(self):
+        self.import_and_publish(fixture([record()]))
+        result = local.import_file(self.root, self.write_import(fixture([record()], source_id='listing-fixture')))
+        self.assertEqual(len(result['created']), 1)  # provenance addition is a reviewable update
+        self.approve_all_pending()
+        local.publish(self.root)
+        contribution = self.published_entries()[0]['contributions'][0]
+        self.assertEqual({o['source_id'] for o in contribution['origins']}, {'manual', 'listing-fixture'})
+        result = local.import_file(self.root, self.write_import(
+            fixture([record(title_id='PPSA00009', title='Other')], complete=True)))
+        self.assertEqual(len(result['tombstones']), 1)
+        self.approve_all_pending()
+        local.publish(self.root)
+        entry = next(e for e in self.published_entries() if e['identity']['title_id'] == 'PPSA00001')
+        self.assertFalse(entry['tombstoned'])
+        self.assertEqual({o['source_id'] for o in entry['contributions'][0]['origins']}, {'listing-fixture'})
+
+    def test_size_only_correction_creates_reviewable_update(self):
+        self.import_and_publish(fixture([record()]))
+        corrected = fixture([record(sources=[source(advertised_size=200, observed_size=200)])])
+        result = local.import_file(self.root, self.write_import(corrected))
+        self.assertEqual(len(result['created']), 1)
+        candidate = local.load_candidates(self.root)['candidates'][-1]
+        self.assertTrue(any('advertised_size' in c['detail'] for c in candidate['conflicts']))
+        self.approve_all_pending()
+        published = local.publish(self.root)
+        rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(len(rows), 1)  # same artifact, corrected observation - not a duplicate
+        self.assertEqual(rows[0]['sizeBytes'], 200)
+        self.assertEqual(rows[0]['observedSizeBytes'], 200)
+
+    def test_tampered_snapshot_fails_load_and_rollback(self):
+        _, first = self.import_and_publish(fixture([record()]))
+        result = local.import_file(self.root, self.write_import(fixture([record(title='Version Two', sources=[source(version='2.0')])])))
+        local.decide(self.root, result['created'][0], 'approved')
+        local.publish(self.root)
+        pointer = (self.root / 'current.json').read_bytes()
+        canonical = Path(first['directory']) / 'canonical.json'
+        canonical.write_bytes(canonical.read_bytes().replace(b'"Synthetic Game"', b'"Tampered Game!"'))
+        with self.assertRaises(TransferError):
+            local.load_published(self.root, 'previous.json')
+        with self.assertRaises(TransferError):
+            local.rollback(self.root)
+        self.assertEqual((self.root / 'current.json').read_bytes(), pointer)
+        self.assertEqual(self.published_entries()[0]['fields']['title'], 'Version Two')
+
+    def test_override_only_publish_and_clear_restores_imported_value(self):
+        _, published = self.import_and_publish(fixture([record(title='Imported Name')]))
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        local.set_override(self.root, identity, 'title', 'Corrected Name')
+        published = local.publish(self.root)  # no import candidates involved
+        self.assertEqual(published['applied'], [])
+        games = catalog.js_array((Path(published['directory']) / 'catalog.js').read_text(), 'games')
+        self.assertEqual(games[0]['title'], 'Corrected Name')
+        local.clear_override(self.root, identity)
+        published = local.publish(self.root)
+        games = catalog.js_array((Path(published['directory']) / 'catalog.js').read_text(), 'games')
+        self.assertEqual(games[0]['title'], 'Imported Name')
+        with self.assertRaisesRegex(TransferError, 'nothing to publish'):
+            local.publish(self.root)
+
+    def test_override_and_import_share_strict_date_validation(self):
+        identity = {'platform': 'ps5', 'title_id': 'PPSA00001', 'region': 'EUR', 'kind': 'base'}
+        for bad in ('not-a-date', '2026-2-3', '2026-02-30'):
+            with self.assertRaises(TransferError):
+                local.set_override(self.root, identity, 'release_date', bad)
+        with self.assertRaises(TransferError):
+            local.set_override(self.root, identity, 'genres', [f'genre-{i}' for i in range(17)])
+        local.set_override(self.root, identity, 'release_date', '2026-02-03')
+        with self.assertRaises(TransferError):
+            local.import_file(self.root, self.write_import(fixture([record(release_date='2026-2-3')])))
+        result = local.import_file(self.root, self.write_import(fixture([record(release_date='2026-02-03')])))
+        self.assertEqual(len(result['created']), 1)
+
+    def test_volume_exports_as_string_and_rust_sources_loads(self):
+        _, published = self.import_and_publish(fixture([record(sources=[source(part=1, volume=2)])]))
+        rows = json.loads((Path(published['directory']) / 'releases/PPSA00001.json').read_text())
+        self.assertEqual(rows[0]['volume'], '2')
+        if not CLI.is_file():
+            self.skipTest('release CLI not built')
+        sources = subprocess.run([str(CLI), 'sources', 'PPSA00001', '--catalog-dir', published['directory']],
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(sources.returncode, 0, sources.stderr)
+
+    def test_symlinked_snapshots_directory_is_refused(self):
+        elsewhere = Path(self.temp.name) / 'elsewhere'
+        elsewhere.mkdir()
+        self.root.mkdir(parents=True)
+        (self.root / 'snapshots').symlink_to(elsewhere, target_is_directory=True)
+        result = local.import_file(self.root, self.write_import(fixture([record()])))
+        local.decide(self.root, result['created'][0], 'approved')
+        with self.assertRaisesRegex(TransferError, 'linked'):
+            local.publish(self.root)
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
     def test_export_is_searchable_by_rust_cli(self):
         if not CLI.is_file():
