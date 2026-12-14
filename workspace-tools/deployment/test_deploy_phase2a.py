@@ -275,5 +275,51 @@ class DeployCase(unittest.TestCase):
         self.assertEqual((self.target / 'scripts/README.md').read_bytes(), VARIANT_README)
 
 
+class TestInstall(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.source = self.tmp / 'repo' / 'workspace-tools'
+        files = {'scripts/tool.py': b'tool code\n', 'scripts/other.py': b'other code\n'}
+        for rel, data in files.items():
+            path = self.source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        manifest = {'files': {rel: sha(data) for rel, data in files.items()}}
+        (self.source / 'snapshot-sha256.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        wrapper = self.source / 'deployment' / 'local-catalog.sh'
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        wrapper.write_bytes(b'#!/bin/sh\necho catalog\n')
+        self.target = self.tmp / 'deploy' / 'workspace-tools'
+        patcher = mock.patch.object(deploy, 'repo_root', lambda: self.source)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def args(self, **kwargs):
+        base = {'mode': 'install', 'target': self.target, 'backup': None, 'dry_run': False}
+        base.update(kwargs)
+        return type('Args', (), base)()
+
+    def test_clean_install_copies_verifies_and_records(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+        record = json.loads((self.target / 'deployment-record.json').read_text())
+        self.assertEqual(record['files']['scripts/tool.py'], sha(b'tool code\n'))
+        self.assertTrue((self.tmp / 'deploy' / 'local-catalog.sh').exists())
+        # Idempotent: a second install is a successful no-op.
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+
+    def test_install_dry_run_writes_nothing(self):
+        self.assertEqual(deploy.cmd_install(self.args(dry_run=True)), 0)
+        self.assertFalse(self.target.exists())
+
+    def test_install_refuses_conflicting_existing_file(self):
+        conflict = self.target / 'scripts/tool.py'
+        conflict.parent.mkdir(parents=True)
+        conflict.write_bytes(b'someone elses tool\n')
+        self.assertEqual(deploy.cmd_install(self.args()), 2)
+        self.assertEqual(conflict.read_bytes(), b'someone elses tool\n')
+        self.assertFalse((self.target / 'scripts/other.py').exists())
+
+
 if __name__ == '__main__':
     unittest.main()

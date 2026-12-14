@@ -110,3 +110,32 @@ Boundary: deployment does **not** connect independent local-catalog
 records to the existing merged storefront selection, changes no live
 catalog pointers, and activates no source. Any such integration is a
 separate, later decision.
+
+## Clean install (no Phase 1 baseline)
+
+Machines that never had the Phase 1 deployment (for example Moke's own
+Linux VM) use install mode instead of the guarded upgrade - the
+upgrader's expected pre-state must never be faked:
+
+```bash
+python deployment/deploy_phase2a.py install --target <deployment-root>/workspace-tools [--dry-run]
+```
+
+Install copies the full workspace-tools tree from the source checkout,
+verifying every file against the source snapshot manifest, plus the
+deployment tooling; it refuses if any destination file already exists
+with unexpected content, and it is idempotent. It writes
+`deployment-record.json` (provenance + installed hashes) into the
+target and a `local-catalog.sh` entry point at the deployment root:
+
+```
+<deployment-root>/
+  local-catalog.sh        # entry point (PS5_LOCAL_CATALOG_ROOT overrides state)
+  workspace-tools/        # the installed tree + deployment-record.json
+  catalog-state/          # persistent catalog state, created on first use
+```
+
+`./local-catalog.sh sources list`, `./local-catalog.sh discover ...`
+etc. run the installed CLI against the persistent state directory.
+Uninstalling is deleting the deployment root; the state directory is
+the only data and can be kept separately.

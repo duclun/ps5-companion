@@ -34,7 +34,9 @@ Transactional rules:
   later entries are preserved.
 
 Modes: preflight (report only), deploy (--dry-run reports the plan),
-rollback. Exit code 0 means the mode completed; 2 means refused.
+rollback, and install (clean install of the full tree into an empty
+target, for machines with no Phase 1 baseline - see cmd_install).
+Exit code 0 means the mode completed; 2 means refused.
 """
 from __future__ import annotations
 
@@ -477,15 +479,93 @@ def cmd_rollback(args):
     return 0
 
 
+def cmd_install(args):
+    """Clean install into an empty target: copies the full
+    workspace-tools tree from the source checkout, verifying every file
+    against the source snapshot manifest, plus the deployment tooling
+    and a root-level `local-catalog.sh` entry point. Refuses when any
+    destination file already exists with unexpected content (an
+    existing Phase 1 tree is the upgrader's job, not the installer's);
+    identical content is an idempotent no-op. Writes
+    deployment-record.json (provenance + installed hashes) into the
+    target; uninstalling is deleting the deployment tree."""
+    source = repo_root()
+    try:
+        manifest = json.loads((source / MANIFEST).read_text())
+        pins = manifest['files']
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f'REFUSED: source snapshot manifest unreadable: {exc}')
+        return 2
+    problems, plan, already = [], [], 0
+    for rel, pin in pins.items():
+        source_file = source / rel
+        if not source_file.exists() or sha256(source_file) != pin:
+            problems.append(f'source file {rel} does not match the snapshot manifest')
+            continue
+        target_file = args.target / rel
+        if target_file.exists():
+            if sha256(target_file) == pin:
+                already += 1
+            else:
+                problems.append(f'{rel}: already exists with unexpected content; '
+                                'refusing (use the guarded upgrade path for existing trees)')
+        else:
+            plan.append(rel)
+    if problems:
+        for problem in problems:
+            print(f'REFUSED: {problem}')
+        return 2
+    if args.dry_run:
+        print(f'dry-run install plan: {len(plan)} files to copy, {already} already installed')
+        return 0
+    for rel in plan:
+        target_file = args.target / rel
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(target_file, (source / rel).read_bytes())
+    shutil.copy2(source / MANIFEST, args.target / MANIFEST)
+    tooling = source / 'deployment'
+    installed_tooling = []
+    if tooling.exists():
+        for path in sorted(tooling.rglob('*')):
+            if path.is_file() and '__pycache__' not in path.parts:
+                rel = path.relative_to(source)
+                target_file = args.target / rel
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(target_file, path.read_bytes())
+                installed_tooling.append(str(rel))
+    wrapper_source = tooling / 'local-catalog.sh'
+    wrapper_target = args.target.parent / 'local-catalog.sh'
+    if wrapper_source.exists():
+        _atomic_write(wrapper_target, wrapper_source.read_bytes())
+        wrapper_target.chmod(0o755)
+    record = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+              'source_commit': SOURCE_COMMIT, 'merge_commit': MERGE_COMMIT,
+              'target': str(args.target),
+              'files': {rel: pins[rel] for rel in pins},
+              'tooling': installed_tooling,
+              'entry_point': str(wrapper_target) if wrapper_source.exists() else None,
+              'state_dir': str(args.target.parent / 'catalog-state')}
+    _atomic_write(args.target / 'deployment-record.json',
+                  (json.dumps(record, indent=2) + '\n').encode())
+    print(f'installed workspace-tools ({len(plan)} copied, {already} already present) '
+          f'from {SOURCE_COMMIT[:7]} via merge {MERGE_COMMIT[:7]}')
+    print(f'deployment record: {args.target / "deployment-record.json"}')
+    if wrapper_source.exists():
+        print(f'entry point: {wrapper_target} (state dir: {record["state_dir"]})')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback'])
+    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback', 'install'])
     parser.add_argument('--target', type=Path, required=True,
                         help='the deployed workspace-tools directory')
     parser.add_argument('--backup', type=Path, help='backup directory (rollback mode)')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
     args.target = args.target.resolve()
+    if args.mode == 'install':
+        return cmd_install(args)
     if not (args.target / 'scripts').exists():
         print(f'REFUSED: {args.target} does not look like a workspace-tools tree (no scripts/)')
         return 2
