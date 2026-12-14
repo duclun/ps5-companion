@@ -109,6 +109,15 @@ def _load_manifest(target):
         return None, f'{MANIFEST}: present but unreadable/malformed ({exc}); refusing'
     if not isinstance(manifest, dict) or not isinstance(manifest.get('files'), dict):
         return None, f'{MANIFEST}: unexpected shape (no files mapping); refusing'
+    # The managed entries are journaled verbatim at deploy time and the
+    # rollback validator requires each to be null or a SHA-256 - so the
+    # same rule is enforced here, before any transaction exists.
+    # Unrelated entries are not inspected and are preserved as-is.
+    for rel in MANAGED:
+        value = manifest['files'].get(rel)
+        if value is not None and not _is_hash(value):
+            return None, (f'{MANIFEST}: managed entry for {rel} is neither absent '
+                          'nor a SHA-256; refusing')
     return manifest, None
 
 
@@ -271,6 +280,15 @@ def cmd_deploy(args):
                                  'backup_copy': rel if pre else None}
     journal = backup / 'mapping.json'
     _atomic_write(journal, (json.dumps(mapping, indent=2) + '\n').encode())
+    # Self-check: the prepared journal must pass the rollback validator
+    # before the first payload lands, so the tool can never create a
+    # transaction its own recovery would refuse.
+    _check, journal_problems = _validate_mapping(
+        type('Args', (), {'target': args.target, 'backup': backup})())
+    if journal_problems:
+        for problem in journal_problems:
+            print(f'REFUSED: prepared journal failed validation: {problem}')
+        return 2
     try:
         for rel, _action, _state in plan:
             info = mapping['files'][rel]

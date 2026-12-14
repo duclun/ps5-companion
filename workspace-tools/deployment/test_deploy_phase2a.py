@@ -232,6 +232,32 @@ class DeployCase(unittest.TestCase):
             self.skipTest('symlink creation not permitted here')
         self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 2)
 
+    def test_invalid_managed_manifest_entry_refuses_before_mutation(self):
+        for bad_value in ('not-a-sha256', 123, {'nested': 'object'}):
+            with self.subTest(bad_value=bad_value):
+                manifest_path = self.target / 'snapshot-sha256.json'
+                manifest = json.loads(manifest_path.read_text())
+                manifest['files']['scripts/ps5_local_catalog.py'] = bad_value
+                manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+                before = {p: p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
+                self.assertEqual(deploy.cmd_deploy(self.args('deploy')), 2)
+                after = {p: p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
+                self.assertEqual(before, after)
+                self.assertEqual(list(self.target.glob('.phase2a-backup-*')), [])
+                manifest['files']['scripts/ps5_local_catalog.py'] = sha(OLD_LOCAL)
+                manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+
+    def test_absent_managed_manifest_entry_still_deploys_and_rolls_back(self):
+        manifest_path = self.target / 'snapshot-sha256.json'
+        manifest = json.loads(manifest_path.read_text())
+        del manifest['files']['scripts/README.md']
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+        backup = self.deploy_ok()
+        self.assertEqual(deploy.cmd_rollback(self.args('rollback', backup=backup)), 0)
+        self.assertEqual((self.target / 'scripts/README.md').read_bytes(), OLD_README)
+        manifest = json.loads(manifest_path.read_text())
+        self.assertNotIn('scripts/README.md', manifest['files'])
+
     def test_approved_readme_variant_is_appended_not_replaced(self):
         (self.target / 'scripts/README.md').write_bytes(VARIANT_README)
         manifest = json.loads((self.target / 'snapshot-sha256.json').read_text())
