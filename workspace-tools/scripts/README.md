@@ -453,6 +453,8 @@ Overdrive/BlackBox/Orbit paths. State lives under
 - `candidates.json` - the candidate inbox and its decisions
 - `overrides.json` - manual corrections, applied last at publish and never
   overwritten by imports
+- `observations.json` - bounded re-observation evidence (one record per
+  identity/contribution/source), applied at the next publish
 - `snapshots/<sha256>/` - immutable published snapshots in the exact layout
   the Rust CLI consumes (`catalog.js`, `releases/<TITLE_ID>.json`,
   `provenance.json`) plus `canonical.json`, the full local model
@@ -460,7 +462,16 @@ Overdrive/BlackBox/Orbit paths. State lives under
 
 Loading a published snapshot re-hashes every file in its receipt manifest
 before trusting it (the delta readers' standard), and rollback verifies its
-target the same way before moving a pointer. Record `kind` is mapped onto
+target the same way before moving a pointer. The manifest covers every
+exported file, `provenance.json` included - it lists the hashes of the
+files it describes (everything except itself), so coverage is complete
+without circular hashing, and a corrupt or missing provenance file refuses
+both load and rollback. An identical record re-observed from a known source
+is not a semantic change and creates no candidate or duplicate artifact,
+but the observation is persisted in `observations.json` (bounded,
+reviewable via `local observations`, `diff`, and `status`) and applied at
+the next publish, so first/last-seen, origin, and listed-evidence times
+stay fresh while published snapshots remain immutable. Record `kind` is mapped onto
 the exported `category` (`dlc`/`update` stay supplemental downstream;
 contradictory kind/category pairs are rejected at import), and exported
 release IDs are scoped to the canonical identity so regional variants of
@@ -469,9 +480,11 @@ not identity: a corrected observation from a known source is a reviewable
 update, and the newest observation wins at publish. An identical record
 arriving from a second source adds that source to the contribution's
 origins, so a tombstone from one source cannot erase another's listing.
-Overrides publish on their own (no import candidate required); the value
-an override displaces is kept in its provenance, so clearing the override
-and publishing restores the imported value. The Python suites run in CI
+Overrides publish on their own (no import candidate required); imported
+truth is tracked beneath the display override, so when a source adopts the
+corrected value the displaced value and its provenance update underneath,
+and clearing the override and publishing restores the latest approved
+imported value with its source provenance. The Python suites run in CI
 (the `python-tests` job), including the Rust CLI integration tests.
 
 ### Registry format
@@ -531,6 +544,7 @@ secret-looking URL query parameters.
 python scripts/ps5_catalog.py local sources list
 python scripts/ps5_catalog.py local import .\listings.json
 python scripts/ps5_catalog.py local diff
+python scripts/ps5_catalog.py local observations
 python scripts/ps5_catalog.py local approve --all
 python scripts/ps5_catalog.py local publish
 python scripts/ps5_catalog.py local rollback
