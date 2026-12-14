@@ -49,6 +49,7 @@ SCHEMA_VERSION = 1
 ADAPTERS = {'manual-json', 'listing-json'}
 KINDS = {'base', 'update', 'dlc', 'bundle'}
 EVIDENCE_DIMENSIONS = ('listed', 'link_checked', 'downloaded', 'inspected', 'transferred', 'user_confirmed')
+DATE_SHAPE = re.compile(r'\d{4}-\d{2}-\d{2}\Z')
 SOURCE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\Z')
 REGION = re.compile(r'[A-Z0-9-]{1,8}\Z')
 FINGERPRINT = re.compile(r'sha256:[0-9a-f]{64}\Z')
@@ -240,6 +241,18 @@ def _reject_secrets(value, where):
             _reject_secrets(item, where)
 
 
+def _valid_date(value):
+    """Strict YYYY-MM-DD: strptime alone accepts unpadded months/days, so
+    the shape is pinned first; importers and overrides share this rule."""
+    if not isinstance(value, str) or not DATE_SHAPE.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, '%Y-%m-%d')
+    except ValueError:
+        return False
+    return True
+
+
 def _size(value, field):
     if value is None:
         return None
@@ -256,7 +269,29 @@ def _part(value, field):
     return value
 
 
-def normalize_contribution(item, source_id, retrieval, observed_at, policy):
+SUPPLEMENTAL_CATEGORIES = {'dlc', 'patch', 'update'}
+
+
+def _resolve_category(declared, kind):
+    """Map the canonical kind onto the consumer-visible category and reject
+    contradictions. Downstream selection (ps5_download.supplemental) treats
+    categories dlc/patch/update as non-base-game, so a DLC or update record
+    must never surface with a base-game category, whatever its filename or
+    label says."""
+    if kind == 'dlc':
+        if declared not in (None, 'dlc'):
+            raise TransferError(f'category {declared!r} contradicts a dlc record')
+        return 'dlc'
+    if kind == 'update':
+        if declared not in (None, 'update', 'patch'):
+            raise TransferError(f'category {declared!r} contradicts an update record')
+        return declared or 'update'
+    if declared in SUPPLEMENTAL_CATEGORIES:
+        raise TransferError(f'category {declared!r} contradicts a {kind} record')
+    return declared or ('bundle' if kind == 'bundle' else 'game')
+
+
+def normalize_contribution(item, source_id, retrieval, observed_at, policy, kind='base'):
     if not isinstance(item, dict):
         raise TransferError('source entry must be an object')
     url = validate_url(_text(item.get('url'), 'source URL', policy['max_url_length']))
@@ -289,7 +324,7 @@ def normalize_contribution(item, source_id, retrieval, observed_at, policy):
         'observed_size': _size(item.get('observed_size', item.get('observedSize')), 'observed size'),
         'required_firmware': _optional_text(item.get('required_firmware', item.get('requiredFirmware')), 'required firmware', 16),
         'max_firmware': _optional_text(item.get('max_firmware', item.get('maxFirmware')), 'maximum firmware', 16),
-        'category': _optional_text(item.get('category'), 'category', 32) or 'game',
+        'category': _resolve_category(_optional_text(item.get('category'), 'category', 32), kind),
         'evidence': {dimension: None for dimension in EVIDENCE_DIMENSIONS},
         'origins': [{'source_id': source_id, 'observed_at': observed_at, 'retrieval': retrieval}],
         'first_seen': observed_at, 'last_seen': observed_at,
@@ -347,11 +382,8 @@ def normalize_record(record, source, retrieval, observed_at):
             fields[field] = value
     if 'title' not in fields:
         raise TransferError('listing record requires a title')
-    if 'release_date' in fields:
-        try:
-            datetime.strptime(fields['release_date'], '%Y-%m-%d')
-        except ValueError as exc:
-            raise TransferError('release_date must be YYYY-MM-DD') from exc
+    if 'release_date' in fields and not _valid_date(fields['release_date']):
+        raise TransferError('release_date must be YYYY-MM-DD')
     genres = record.get('genres')
     if genres is not None:
         if not isinstance(genres, list) or len(genres) > 16:
@@ -360,11 +392,19 @@ def normalize_record(record, source, retrieval, observed_at):
     items = record.get('sources')
     if not isinstance(items, list) or not items or len(items) > policy['max_sources_per_record']:
         raise TransferError('record must carry between 1 and policy-max source entries')
-    contributions = [normalize_contribution(item, source['id'], retrieval, observed_at, policy) for item in items]
+    contributions = [normalize_contribution(item, source['id'], retrieval, observed_at, policy, kind) for item in items]
     return identity, fields, contributions
 
 
 # ------------------------------------------------------------ dedup rules
+
+# Observation metadata describes a contribution without being part of its
+# semantic identity: a corrected size or a renamed file is the same source
+# observed again, not a different artifact. Changes to these fields are
+# reviewable updates (flagged at import), and the newest observation wins
+# when duplicates merge - they are never silently discarded.
+OBSERVATION_FIELDS = ('advertised_size', 'observed_size', 'filename', 'provider')
+
 
 def merge_contributions(contributions):
     """Merge exact semantic duplicates, keeping every contributing origin.
@@ -380,6 +420,9 @@ def merge_contributions(contributions):
             for origin in contribution['origins']:
                 if (origin['source_id'], origin['retrieval']) not in known:
                     prior['origins'].append(origin)
+            if contribution['last_seen'] >= prior['last_seen']:
+                for field in OBSERVATION_FIELDS:
+                    prior[field] = contribution[field]
             prior['first_seen'] = min(prior['first_seen'], contribution['first_seen'])
             prior['last_seen'] = max(prior['last_seen'], contribution['last_seen'])
             for dimension in EVIDENCE_DIMENSIONS:
@@ -427,7 +470,10 @@ def save_candidates(root, document):
 
 def _candidate_content_hash(candidate):
     payload = {key: candidate.get(key) for key in ('change', 'identity', 'fields')}
-    payload['contributions'] = sorted(c['contribution_id'] for c in candidate.get('contributions', []))
+    payload['contributions'] = sorted(
+        (c['contribution_id'],) + tuple(c.get(field) for field in OBSERVATION_FIELDS)
+        + (tuple(sorted(o['source_id'] for o in c.get('origins', []))),)
+        for c in candidate.get('contributions', []))
     payload['source_id'] = candidate.get('source_id')
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
@@ -495,10 +541,31 @@ def import_file(root, path, source_id=None):
             contributions, conflicts = merge_contributions(contributions)
             existing = published_entries.get(key)
             if existing is not None:
-                known = {c['contribution_id'] for c in existing['contributions']}
+                known = {c['contribution_id']: c for c in existing['contributions']}
                 field_changes = {f: v for f, v in fields.items() if existing['fields'].get(f) != v}
-                new_contributions = [c for c in contributions if c['contribution_id'] not in known]
-                if not new_contributions and not field_changes:
+                changed_contributions = []
+                for contribution in contributions:
+                    prior = known.get(contribution['contribution_id'])
+                    if prior is None:
+                        changed_contributions.append(contribution)
+                        continue
+                    # An identical artifact listed by a source that is not
+                    # yet an origin is new provenance, not "unchanged": a
+                    # later tombstone from the first source must not be able
+                    # to erase a listing another source still carries.
+                    if sid not in {o['source_id'] for o in prior['origins']}:
+                        changed_contributions.append(contribution)
+                        continue
+                    differing = {field: (prior.get(field), contribution.get(field)) for field in OBSERVATION_FIELDS
+                                 if prior.get(field) != contribution.get(field)}
+                    if differing:
+                        changed_contributions.append(contribution)
+                        conflicts = conflicts + [{
+                            'shared': ['url'], 'url': contribution['url'], 'sha256': contribution['sha256'],
+                            'left': contribution['contribution_id'], 'right': contribution['contribution_id'],
+                            'detail': 'observation changed for an identical source: ' + ', '.join(
+                                f'{field} {old!r} -> {new!r}' for field, (old, new) in sorted(differing.items()))}]
+                if not changed_contributions and not field_changes:
                     unchanged += 1
                     continue
                 conflicts = conflicts + find_conflicts(list(existing['contributions']) + contributions)
@@ -615,6 +682,17 @@ def load_overrides(root):
     return document
 
 
+def _validate_metadata_value(field, value):
+    """The per-field rules normalize_record applies to imported metadata.
+    Overrides are held to exactly the same standard - a manual correction
+    is not a way around the record validator, at set time or at publish."""
+    if field == 'release_date' and not _valid_date(value):
+        raise TransferError('release_date must be YYYY-MM-DD')
+    if field == 'genres' and (not isinstance(value, list) or len(value) > 16):
+        raise TransferError('genres must be a list of at most 16 entries')
+    return value
+
+
 def set_override(root, identity, field, value):
     if field not in OVERRIDE_FIELDS:
         raise TransferError(f'field {field!r} cannot be overridden; allowed: {", ".join(OVERRIDE_FIELDS)}')
@@ -624,6 +702,7 @@ def set_override(root, identity, field, value):
         value = [_text(genre, 'genre', 64) for genre in value]
     else:
         value = _text(value, field, 8192 if field == 'description' else 4096)
+    _validate_metadata_value(field, value)
     with LocalLock(root):
         document = load_overrides(root)
         entry = document['overrides'].setdefault(identity_key(identity), {'identity': identity, 'fields': {}})
@@ -656,24 +735,58 @@ def _pointer(root, name):
     return pointer
 
 
+def _snapshot_directory(root, key):
+    """Resolve a snapshot directory, refusing a linked component at every
+    level: a symlinked snapshots/ parent would let a snapshot live outside
+    the state root even when the leaf directory itself is real."""
+    snapshots = root / 'snapshots'
+    if snapshots.is_symlink() or snapshots.is_junction():
+        raise TransferError('linked local snapshots directory refused')
+    directory = snapshots / key
+    if directory.is_symlink() or directory.is_junction():
+        raise TransferError('linked local snapshot refused')
+    return directory
+
+
 def load_published(root, which='current.json'):
-    """Load the canonical document behind a pointer, verifying the receipt
-    hash exactly as the delta readers verify theirs. None when unpublished."""
+    """Load the canonical document behind a pointer. The receipt hash alone
+    is not enough: every file in the receipt's manifest is re-hashed before
+    any of it is trusted, the same standard the delta readers and build()
+    apply to their snapshots. None when unpublished."""
     root = _root(root)
     pointer = _pointer(root, which)
     if pointer is None:
         return None
-    directory = root / 'snapshots' / pointer['snapshot']
-    if directory.is_symlink() or directory.is_junction():
-        raise TransferError('linked local snapshot refused')
+    directory = _snapshot_directory(root, pointer['snapshot'])
     raw = catalog.bounded_bytes(directory / 'snapshot.json', 8 * 1024 * 1024)
     if hashlib.sha256(raw).hexdigest() != pointer.get('sha256'):
         raise TransferError('local snapshot receipt changed')
-    canonical = catalog.bounded_json(directory / 'canonical.json', 32 * 1024 * 1024)
+    receipt = json.loads(raw)
+    manifest = receipt.get('files')
+    if not isinstance(manifest, dict) or not manifest:
+        raise TransferError('local snapshot receipt lacks a file manifest')
+    blobs = {}
+    for name, digest in manifest.items():
+        parts = Path(name).parts
+        if Path(name).is_absolute() or not parts or any(part in ('', '.', '..') for part in parts):
+            raise TransferError(f'unsafe path in local snapshot manifest: {name!r}')
+        if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+            raise TransferError(f'invalid digest in local snapshot manifest: {name!r}')
+        current = directory
+        for part in parts[:-1]:
+            current = current / part
+            if current.is_symlink() or current.is_junction():
+                raise TransferError('linked directory inside local snapshot refused')
+        blobs[name] = catalog.bounded_bytes(directory / name, 32 * 1024 * 1024)
+        if hashlib.sha256(blobs[name]).hexdigest() != digest.lower():
+            raise TransferError(f'local snapshot file changed: {name}')
+    if 'canonical.json' not in blobs:
+        raise TransferError('local snapshot manifest lacks canonical.json')
+    canonical = json.loads(blobs['canonical.json'].decode('utf-8-sig'))
     if not isinstance(canonical, dict) or canonical.get('schema_version') != SCHEMA_VERSION or not isinstance(canonical.get('entries'), list):
         raise TransferError('unsupported canonical catalog document')
     return {'snapshot': pointer['snapshot'], 'directory': directory, 'entries': canonical['entries'],
-            'receipt': json.loads(raw)}
+            'receipt': receipt}
 
 
 def _export_blobs(canonical, origins):
@@ -696,7 +809,13 @@ def _export_blobs(canonical, origins):
             for contribution in entry['contributions']:
                 origin_list = [{'store': 'local', 'source': o['source_id'], 'observed_at': o['observed_at'], 'retrieval': o['retrieval']}
                                for o in contribution['origins']]
-                row = {'id': 'local-' + contribution['contribution_id'][:24],
+                # Release IDs must be unique across the whole releases file,
+                # which groups every regional/kind identity of a title ID:
+                # the same contribution listed for EUR and USA is one
+                # contribution_id but two exported rows, so the enclosing
+                # canonical identity is part of the generated ID.
+                row = {'id': 'local-' + hashlib.sha256(
+                           (identity_key(identity) + '|' + contribution['contribution_id']).encode()).hexdigest()[:24],
                        'titleId': title_id, 'platform': identity['platform'],
                        'title': entry['fields'].get('title'), 'format': contribution['format'],
                        'artifactFormat': contribution['artifact_format'] or contribution['format'],
@@ -723,7 +842,9 @@ def _export_blobs(canonical, origins):
                 if contribution['part'] is not None:
                     row['part'] = contribution['part']
                 if contribution['volume'] is not None:
-                    row['volume'] = contribution['volume']
+                    # The Rust reader types volume as a string; exporting the
+                    # integer verbatim makes the whole title unloadable.
+                    row['volume'] = str(contribution['volume'])
                 if identity.get('requires'):
                     row['requires'] = identity['requires']['title_id']
                 rows.append(row)
@@ -764,7 +885,11 @@ def audit_export(canonical, blobs):
     for name in release_blobs:
         rows = json.loads(blobs[name])
         identities = set()
+        release_ids = set()
         for row in rows:
+            if row.get('id') in release_ids:
+                raise TransferError(f'duplicate release ID in {name}; publish aborted')
+            release_ids.add(row.get('id'))
             semantic = (row.get('titleId'), row.get('url'), row.get('browserUrl'), row.get('format'),
                         row.get('artifactFormat'), row.get('contentFormat'), row.get('version'),
                         row.get('part'), row.get('volume'), row.get('passwordFingerprint'),
@@ -822,30 +947,72 @@ def _apply_candidate(entries, candidate):
     target['last_seen'] = max(target['last_seen'], candidate['imported_at'])
 
 
+def _apply_overrides(entries, overrides):
+    """Apply manual corrections on top of imported truth, last, and undo
+    the ones that were cleared since the previous publish. The value an
+    override displaces is stashed in its provenance ('replaced'), so
+    clearing an override and publishing again restores the imported value
+    instead of leaving the correction baked in. Override values are
+    re-validated here, so a hand-edited overrides store cannot smuggle an
+    invalid value past the record rules. Returns True on any change."""
+    changed = False
+    for entry in entries:
+        override = overrides.get(identity_key(entry['identity']))
+        fields = entry['fields']
+        provenance = entry.setdefault('field_provenance', {})
+        for field in list(provenance):
+            meta = provenance[field]
+            if meta.get('source_id') != 'override':
+                continue
+            if override is not None and field in override['fields']:
+                continue
+            replaced = meta.get('replaced') or {}
+            if replaced.get('present'):
+                fields[field] = replaced['value']
+                if replaced.get('provenance') is not None:
+                    provenance[field] = replaced['provenance']
+                else:
+                    provenance.pop(field)
+            else:
+                fields.pop(field, None)
+                provenance.pop(field)
+            changed = True
+        if not override:
+            continue
+        for field, value in override['fields'].items():
+            if field not in OVERRIDE_FIELDS:
+                raise TransferError(f'override field {field!r} is not overridable; publish aborted')
+            _validate_metadata_value(field, value)
+            meta = provenance.get(field) or {}
+            if fields.get(field) == value and meta.get('source_id') == 'override':
+                continue
+            replaced = meta.get('replaced') if meta.get('source_id') == 'override' else {
+                'value': fields.get(field), 'present': field in fields, 'provenance': meta or None}
+            fields[field] = value
+            provenance[field] = {'source_id': 'override', 'observed_at': override.get('updated_at'),
+                                 'retrieval': None, 'replaced': replaced}
+            changed = True
+    return changed
+
+
 def publish(root, *, audit=None):
     audit = audit or audit_export
     """Apply approved candidates, audit, and publish an immutable snapshot.
     The current/previous pointers flip only after the snapshot is complete
-    and audited; any failure leaves last-good untouched."""
+    and audited; any failure leaves last-good untouched. A publishable
+    change is approved candidates OR override changes - a manual correction
+    never needs an unrelated import to ride along."""
     root = _root(root)
     with LocalLock(root):
         store = load_candidates(root)
         approved = [c for c in store['candidates'] if c['status'] == 'approved']
-        if not approved:
-            raise TransferError('no approved candidates to publish')
         published = load_published(root)
         entries = json.loads(json.dumps(published['entries'])) if published else []
         for candidate in approved:
             _apply_candidate(entries, candidate)
-        overrides = load_overrides(root)['overrides']
-        for entry in entries:
-            override = overrides.get(identity_key(entry['identity']))
-            if override:
-                for field, value in override['fields'].items():
-                    entry['fields'][field] = value
-                    entry['field_provenance'][field] = {'source_id': 'override',
-                                                        'observed_at': override.get('updated_at'),
-                                                        'retrieval': None}
+        overrides_changed = _apply_overrides(entries, load_overrides(root)['overrides'])
+        if not approved and not overrides_changed:
+            raise TransferError('nothing to publish: no approved candidates and no override changes')
         canonical = {'schema_version': SCHEMA_VERSION, 'entries': entries, 'published_at': now()}
         origins = [{'store': 'local', 'sources': sorted({c['source_id'] for c in approved})} ]
         blobs, titles = _export_blobs(canonical, origins)
@@ -857,6 +1024,8 @@ def publish(root, *, audit=None):
         manifest = {name: hashlib.sha256(value).hexdigest() for name, value in sorted(blobs.items())}
         key = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         snapshots = root / 'snapshots'
+        if snapshots.is_symlink() or snapshots.is_junction():
+            raise TransferError('linked local snapshots directory refused')
         snapshots.mkdir(parents=True, exist_ok=True)
         destination = snapshots / key
         if destination.is_symlink() or destination.is_junction():
@@ -890,7 +1059,8 @@ def publish(root, *, audit=None):
             candidate['published_snapshot'] = key
         save_candidates(root, store)
         return {'snapshot': key, 'titles': titles, 'entries': len(entries),
-                'applied': [c['candidate_id'] for c in approved], 'directory': str(destination)}
+                'applied': [c['candidate_id'] for c in approved],
+                'overrides_changed': overrides_changed, 'directory': str(destination)}
 
 
 def rollback(root):
