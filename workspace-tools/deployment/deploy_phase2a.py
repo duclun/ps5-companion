@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -75,11 +76,11 @@ MANAGED = {
     'scripts/ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': 'ff1384e3f71391f91e4cef7d96c802275b1611cb9ae16c4b69f76a66215bc651'},
+        'new': 'c6c722b95b9455a994c37354f0cf72fd0593ad632025f83c04d5f9b9502d9afd'},
     'scripts/test_ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': '07fe55d6ed13228eafa079c636bcd2166466090c8800209593f4a286e1b9c206'},
+        'new': '45f2b0da5d9b4cbd3dc2b4f47d054be58d97a03cdf143332363b70d2dc634d5d'},
 }
 MANIFEST = 'snapshot-sha256.json'
 
@@ -493,10 +494,77 @@ UPGRADE_JOURNAL = 'upgrade-journal.json'
 UPGRADE_BACKUP = '.upgrade-backup'
 
 
+def _validate_upgrade_journal(target, journal):
+    """An upgrade journal is untrusted input, exactly like the Phase
+    2A rollback journal: validate the COMPLETE transaction before any
+    mutation - schema, target provenance, record binding, contained
+    destinations with no linked components, backup integrity, and a
+    current state that is either the pre-state, the post-state, or
+    already restored. Any mismatch refuses the whole operation and
+    preserves both later edits and the journal itself."""
+    problems = []
+    if not isinstance(journal, dict) or not set(journal) <= {
+            'created_at', 'target', 'entries', 'record_pre_sha256'}:
+        return ['upgrade journal has an unexpected shape']
+    if journal.get('target') != str(target):
+        problems.append('upgrade journal belongs to a different target')
+    record_path = target / 'deployment-record.json'
+    if not record_path.exists():
+        problems.append('deployment record is missing')
+    elif journal.get('record_pre_sha256') != sha256(record_path):
+        problems.append('deployment record no longer matches the journal '
+                        '(upgrade already committed or record edited)')
+    if not _is_hash(journal.get('record_pre_sha256')):
+        problems.append('journal record binding is not a SHA-256 hash')
+    entries = journal.get('entries')
+    if not isinstance(entries, list):
+        return problems + ['upgrade journal entries are not a list']
+    backup = target / UPGRADE_BACKUP
+    launcher = target.parent / 'local-catalog.sh'
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'path', 'pre', 'post', 'backup'}:
+            problems.append('upgrade journal entry has an unexpected shape')
+            continue
+        dest = Path(entry['path']) if isinstance(entry['path'], str) else None
+        if dest is None or not dest.is_absolute():
+            problems.append('upgrade journal entry path is not absolute')
+            continue
+        if dest == launcher:
+            if _has_link_component(target.parent, dest.name):
+                problems.append(f'{dest}: launcher destination is linked')
+        elif _contained(target, dest):
+            if _has_link_component(target, dest.relative_to(target)):
+                problems.append(f'{dest}: destination has a linked component')
+        else:
+            problems.append(f'{dest}: destination escapes the installation layout')
+            continue
+        pre, post, saved = entry['pre'], entry['post'], entry['backup']
+        if not _is_hash(post) or (pre is not None and not _is_hash(pre)):
+            problems.append(f'{dest}: journal hashes are malformed')
+            continue
+        if (pre is None) != (saved is None):
+            problems.append(f'{dest}: backup reference is inconsistent with its pre-state')
+            continue
+        if saved is not None:
+            if not re.fullmatch(r'\d+', saved):
+                problems.append(f'{dest}: backup reference escapes the backup directory')
+                continue
+            saved_path = backup / saved
+            if not saved_path.exists() or sha256(saved_path) != pre:
+                problems.append(f'{dest}: backup copy is missing or corrupt')
+                continue
+        current = sha256(dest) if dest.exists() else None
+        if current not in (pre, post):
+            problems.append(f'{dest}: current content matches neither the pre-state nor '
+                            'the post-state (later edit?); refusing')
+    return problems
+
+
 def _upgrade_restore(target, journal):
-    """Undo an upgrade from its journal: restore backed-up pre-state
-    bytes, remove files the upgrade added, and restore the old record.
-    Returns a list of problems encountered."""
+    """Undo a VALIDATED upgrade journal: restore backed-up pre-state
+    bytes and remove files the upgrade added. Callers must run
+    _validate_upgrade_journal first; this performs no trust decisions
+    of its own. Returns a list of problems encountered."""
     problems = []
     backup = target / UPGRADE_BACKUP
     for entry in reversed(journal['entries']):
@@ -526,6 +594,28 @@ def cmd_upgrade(args):
     stranded journal can be rolled back with upgrade-rollback."""
     source = repo_root()
     target = args.target
+    journal_path = target / UPGRADE_JOURNAL
+    if journal_path.exists():
+        # A journal whose record binding has moved on AND whose entries
+        # all sit at their post-state is a committed transaction whose
+        # cleanup was interrupted - clear it. Anything else is a live
+        # pending transaction and must be rolled back explicitly.
+        try:
+            stale = json.loads(journal_path.read_text())
+            committed = (stale.get('record_pre_sha256') != sha256(target / 'deployment-record.json')
+                         and all((Path(e['path']).exists()
+                                  and sha256(Path(e['path'])) == e['post'])
+                                 or (not Path(e['path']).exists() and e['post'] is None)
+                                 for e in stale.get('entries', [])))
+        except (OSError, json.JSONDecodeError, KeyError, TypeError):
+            committed = False
+        if committed:
+            journal_path.unlink(missing_ok=True)
+            shutil.rmtree(target / UPGRADE_BACKUP, ignore_errors=True)
+        else:
+            print('REFUSED: a pending upgrade transaction exists; run upgrade-rollback '
+                  'before starting another upgrade')
+            return 2
     record_path = target / 'deployment-record.json'
     try:
         record = json.loads(record_path.read_text())
@@ -557,6 +647,9 @@ def cmd_upgrade(args):
     plan = []  # (dest, frozen bytes, post hash, pre hash or None, label)
 
     def stage(source_path, dest, label, recorded):
+        if not _contained(target, dest) or _has_link_component(target, dest.relative_to(target)):
+            problems.append(f'{label}: destination escapes the installation layout or is linked')
+            return None
         if not source_path.exists():
             problems.append(f'{label}: missing from the source checkout')
             return None
@@ -635,8 +728,8 @@ def cmd_upgrade(args):
             saved = f'{index}'
             (backup / saved).write_bytes(dest.read_bytes())
         entries.append({'path': str(dest), 'pre': pre, 'post': digest, 'backup': saved})
-    journal = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'entries': entries,
-               'record_pre_sha256': sha256(record_path)}
+    journal = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'target': str(target),
+               'entries': entries, 'record_pre_sha256': sha256(record_path)}
     _atomic_write(target / UPGRADE_JOURNAL, (json.dumps(journal, indent=2) + '\n').encode())
     try:
         for dest, data, digest, pre, label in plan:
@@ -647,7 +740,11 @@ def cmd_upgrade(args):
         if launcher is not None and launcher_dest.exists():
             launcher_dest.chmod(0o755)
     except OSError as exc:
-        restore_problems = _upgrade_restore(target, journal)
+        validation = _validate_upgrade_journal(target, journal)
+        restore_problems = validation or _upgrade_restore(target, journal)
+        if not validation:
+            (target / UPGRADE_JOURNAL).unlink(missing_ok=True)
+            shutil.rmtree(backup, ignore_errors=True)
         print(f'UPGRADE FAILED: {exc}; rolled back '
               f'({len(restore_problems)} restore problem(s))')
         return 2
@@ -672,15 +769,21 @@ def cmd_upgrade_rollback(args):
     if not journal_path.exists():
         print('REFUSED: no upgrade journal found (nothing to roll back)')
         return 2
-    journal = json.loads(journal_path.read_text())
-    problems = _upgrade_restore(target, journal)
+    try:
+        journal = json.loads(journal_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f'REFUSED: upgrade journal is unreadable: {exc}')
+        return 2
+    problems = _validate_upgrade_journal(target, journal)
+    if not problems:
+        problems = _upgrade_restore(target, journal)
     if problems:
         for problem in problems:
             print(f'REFUSED: {problem}')
         return 2
     journal_path.unlink(missing_ok=True)
     shutil.rmtree(target / UPGRADE_BACKUP, ignore_errors=True)
-    print('upgrade rolled back from its journal; deployment record was not rewritten')
+    print('upgrade rolled back from its validated journal; deployment record untouched')
     return 0
 
 

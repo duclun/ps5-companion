@@ -48,10 +48,14 @@ title IDs are PPSA (PS5); CUSA (PS4) is accepted by the same rule.
   of one artifact therefore never dedup-collapse.
 - Every emitted record carries a stable ID
   (`pegasus:<titleId>:<region>:<kind>`) from declared values only;
-  the discovery layer persists per-record link evidence (link
-  identity = hash of title ID + exact URL, label, URL) and per-item
-  quarantine reasons under the source's state directory, so review
-  can explain every conversion and every refusal.
+  the discovery layer persists per-record link evidence under the
+  source's state directory as a bounded claim history: each stable
+  link identity (hash of title ID + exact URL) keeps every distinct
+  label/URL claim with first/last run and retrieval references, so a
+  changed label at the same URL never erases the earlier claim, and
+  an unchanged refresh only advances last-seen. Per-item quarantine
+  reasons persist alongside, carrying the same link identity for
+  every classification branch.
 - Records group by (region, kind) and chunk at the canonical
   32-sources-per-record cap (same-identity records in one import merge
   into one candidate, as Phase 1 already defines). Non-base records

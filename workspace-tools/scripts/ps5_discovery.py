@@ -243,19 +243,40 @@ def _append_quarantines(root, source_id, run_id, quarantines):
     _atomic_json(path, entries[-MAX_QUARANTINES_KEPT:])
 
 
-def _save_evidence(root, source_id, evidence):
-    """Persist the adapter's per-record link evidence (declared package
-    identity -> originating link identities, labels and exact URLs) so
-    the review state can explain a conversion without re-fetching."""
+MAX_EVIDENCE_LINKS = 5000
+MAX_CLAIMS_PER_LINK = 10
+
+
+def _save_evidence(root, source_id, evidence, run_id, retrieval):
+    """Persist the adapter's per-record link evidence as a bounded
+    claim history: each stable link ID keeps every DISTINCT claim
+    (label + URL) ever observed for it, with first/last run and
+    retrieval references. An unchanged refresh only advances the
+    existing claim's last-seen markers - it is not a new claim - while
+    a changed label at the same URL is preserved alongside the old
+    one, so contradictory or evolving origins stay reviewable."""
     path = _state_dir(root, source_id) / 'pegasus-evidence.json'
     stored = _load_json_state(path, {})
     for rid, entries in evidence.items():
-        slot = stored.setdefault(rid, [])
-        known = {entry['link_id'] for entry in slot}
+        slot = stored.setdefault(rid, {})
         for entry in entries:
-            if entry['link_id'] not in known:
-                slot.append(entry)
-                known.add(entry['link_id'])
+            claims = slot.setdefault(entry['link_id'], [])
+            match = next((c for c in claims
+                          if c['label'] == entry['label'] and c['url'] == entry['url']), None)
+            if match is None:
+                claims.append({'label': entry['label'], 'url': entry['url'],
+                               'first_run': run_id, 'last_run': run_id,
+                               'first_at': local.now(), 'last_at': local.now(),
+                               'retrievals': [retrieval]})
+                if len(claims) > MAX_CLAIMS_PER_LINK:
+                    del claims[:-MAX_CLAIMS_PER_LINK]
+            else:
+                match['last_run'] = run_id
+                match['last_at'] = local.now()
+                if retrieval not in match['retrievals']:
+                    match['retrievals'].append(retrieval)
+    while len(stored) > MAX_EVIDENCE_LINKS:
+        stored.pop(next(iter(stored)))
     _atomic_json(path, stored)
 
 
@@ -553,7 +574,8 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
                 if quarantines and not dry_run:
                     _append_quarantines(root, source_id, run_id, quarantines)
                 if evidence and not dry_run:
-                    _save_evidence(root, source_id, evidence)
+                    _save_evidence(root, source_id, evidence, run_id,
+                                   'sha256:' + hashlib.sha256(body).hexdigest())
                 next_url = None
             else:
                 if not isinstance(document, dict) or not isinstance(document.get('records'), list):

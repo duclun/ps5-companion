@@ -210,6 +210,13 @@ def parse_package(package):
         if match:
             desc_region = match.group(1)
     groups = {}
+
+    def hold(reason):
+        held = {'title_id': title_id, 'scope': 'link', 'reason': reason}
+        if isinstance(link, dict) and isinstance(link.get('url'), str):
+            held['link_id'] = link_identity(title_id, link['url'])
+        quarantines.append(held)
+
     for link in links:
         if not isinstance(link, dict):
             quarantines.append({'title_id': title_id, 'scope': 'link',
@@ -217,32 +224,24 @@ def parse_package(package):
             continue
         label = parse_label(link.get('name'))
         if label['unsupported']:
-            quarantines.append({'title_id': title_id, 'scope': 'link',
-                                'reason': label['unsupported']})
+            hold(label['unsupported'])
             continue
         if label['kind'] is None:
-            quarantines.append({'title_id': title_id, 'scope': 'link',
-                                'reason': 'link label has no classifiable kind'})
+            hold('link label has no classifiable kind')
             continue
         region = label['region'] or desc_region
         if region is None:
-            quarantines.append({'title_id': title_id, 'scope': 'link',
-                                'reason': 'link region is not declared'})
+            hold('link region is not declared')
             continue
         if category == 'dlc' and label['kind'] == 'base':
-            quarantines.append({'title_id': title_id, 'scope': 'link',
-                                'reason': 'DLC-category package with base-game links is ambiguous'})
+            hold('DLC-category package with base-game links is ambiguous')
             continue
         if category == 'dlc':
-            quarantines.append({'title_id': title_id, 'scope': 'link',
-                                'reason': 'DLC base title is not declared by the package'})
+            hold('DLC base title is not declared by the package')
             continue
         contribution, problem = _contribution(link, label, package)
         if problem:
-            held = {'title_id': title_id, 'scope': 'link', 'reason': problem}
-            if isinstance(link.get('url'), str):
-                held['link_id'] = link_identity(title_id, link['url'])
-            quarantines.append(held)
+            hold(problem)
             continue
         groups.setdefault((region, label['kind']), []).append(contribution)
         rid = record_id(title_id, region, label['kind'])

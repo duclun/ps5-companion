@@ -420,6 +420,61 @@ class TestInstall(unittest.TestCase):
         record = json.loads((self.target / 'deployment-record.json').read_text())
         self.assertNotIn('upgraded_at', record)
 
+    def _write_journal(self, entries, record_pre=None):
+        if record_pre is None:
+            record_pre = sha((self.target / 'deployment-record.json').read_bytes())
+        journal = {'created_at': 'now', 'target': str(self.target),
+                   'entries': entries, 'record_pre_sha256': record_pre}
+        (self.target / 'upgrade-journal.json').write_text(json.dumps(journal))
+
+    def test_upgrade_rollback_refuses_out_of_target_journal(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        sentinel = self.tmp / 'deploy' / 'sentinel.txt'
+        sentinel.write_bytes(b'keep me\n')
+        self._write_journal([{'path': str(sentinel), 'pre': None,
+                              'post': sha(b'x'), 'backup': None}])
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 2)
+        self.assertEqual(sentinel.read_bytes(), b'keep me\n')
+        self.assertTrue((self.target / 'upgrade-journal.json').exists())
+
+    def test_upgrade_rollback_refuses_later_edit_and_corrupt_backup(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self._evolve_source()
+        backup = self.target / '.upgrade-backup'
+        backup.mkdir()
+        (backup / '0').write_bytes(b'tool code\n')
+        entry = {'path': str(self.target / 'scripts/tool.py'), 'pre': sha(b'tool code\n'),
+                 'post': sha(b'tool code v2\n'), 'backup': '0'}
+        (self.target / 'scripts/tool.py').write_bytes(b'later user edit\n')
+        self._write_journal([entry])
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 2)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'later user edit\n')
+        (self.target / 'scripts/tool.py').write_bytes(b'tool code v2\n')
+        (backup / '0').write_bytes(b'corrupted\n')
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 2)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code v2\n')
+
+    def test_upgrade_refuses_pending_journal(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self._write_journal([])
+        self._evolve_source()
+        self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade')), 2)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+
+    def test_upgrade_rollback_restores_applied_state(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self._evolve_source()
+        backup = self.target / '.upgrade-backup'
+        backup.mkdir()
+        (backup / '0').write_bytes(b'tool code\n')
+        (self.target / 'scripts/tool.py').write_bytes(b'tool code v2\n')
+        self._write_journal([{'path': str(self.target / 'scripts/tool.py'),
+                              'pre': sha(b'tool code\n'), 'post': sha(b'tool code v2\n'),
+                              'backup': '0'}])
+        self.assertEqual(deploy.cmd_upgrade_rollback(self.args(mode='upgrade-rollback')), 0)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+        self.assertFalse((self.target / 'upgrade-journal.json').exists())
+
     def test_upgrade_dry_run_writes_nothing(self):
         self.assertEqual(deploy.cmd_install(self.args()), 0)
         self._evolve_source()

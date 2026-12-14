@@ -14,7 +14,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ps5_local_catalog as local
 import ps5_discovery as discovery
+import ps5_pegasus as pegasus
 from pragmata_transfer import TransferError
+
+pegasus_identity = pegasus.link_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 FEED = 'https://feed.example.test/list'
@@ -746,6 +749,57 @@ class TestReReviewRegressions(DiscoveryCase):
         self.assertEqual(summary['created'], 0)
         self.assertEqual(summary['rejected'], 1)
         self.assertTrue(summary['deletion_uncertain'])
+
+    def test_pegasus_evidence_keeps_changed_label_claims(self):
+        self._pegasus_source()
+        url = 'https://pegasus.example.test/catalogs/dlps.json'
+
+        def doc(version):
+            return {'name': 'DLPSGame', 'version': 1, 'packages': [
+                {'titleId': 'PPSA12345', 'title': 'Evolving', 'category': 'game',
+                 'description': 'Region: USA',
+                 'downloadLinks': [{'name': f'USA 12.xx Update {version} - First',
+                                    'url': 'https://example.test/f/abc'}]}]}
+
+        first = self.run_discovery(self._pegasus_transport(doc('01.003')),
+                                   source_id='pegasus-test')
+        self.assertEqual(first['status'], 'complete')
+        second = self.run_discovery(self._pegasus_transport(doc('01.004')),
+                                     source_id='pegasus-test')
+        self.assertEqual(second['status'], 'complete')
+        evidence = json.loads((self.root / 'discovery' / 'pegasus-test'
+                               / 'pegasus-evidence.json').read_text())
+        claims = evidence['pegasus:PPSA12345:USA:update'][
+            pegasus_identity('PPSA12345', 'https://example.test/f/abc')]
+        labels = [c['label'] for c in claims]
+        self.assertEqual(labels, ['USA 12.xx Update 01.003 - First',
+                                  'USA 12.xx Update 01.004 - First'])
+        self.assertNotEqual(claims[0]['first_run'], claims[1]['first_run'])
+        # an unchanged refresh adds no third claim, only last-seen moves
+        third = self.run_discovery(self._pegasus_transport(doc('01.004')),
+                                    source_id='pegasus-test')
+        self.assertEqual(third['status'], 'complete')
+        evidence = json.loads((self.root / 'discovery' / 'pegasus-test'
+                               / 'pegasus-evidence.json').read_text())
+        claims = evidence['pegasus:PPSA12345:USA:update'][
+            pegasus_identity('PPSA12345', 'https://example.test/f/abc')]
+        self.assertEqual(len(claims), 2)
+        self.assertEqual(claims[1]['last_run'], third['run_id'])
+
+    def test_pegasus_quarantine_carries_link_identity_for_classification(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Held', 'category': 'game',
+             'description': 'Region: USA',
+             'downloadLinks': [{'name': 'USA 10.xx BackPort 4.xx - Mediafire',
+                                'url': 'https://example.test/f/bp'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['rejected'], 1)
+        quarantines = json.loads((self.root / 'discovery' / 'pegasus-test'
+                                  / 'quarantines.json').read_text())
+        self.assertEqual(quarantines[-1]['link_id'],
+                         pegasus_identity('PPSA12345', 'https://example.test/f/bp'))
 
     def test_pegasus_schema_drift_is_refused(self):
         self._pegasus_source()
