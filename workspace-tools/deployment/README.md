@@ -137,5 +137,22 @@ target and a `local-catalog.sh` entry point at the deployment root:
 
 `./local-catalog.sh sources list`, `./local-catalog.sh discover ...`
 etc. run the installed CLI against the persistent state directory.
+
+### Upgrading an install-mode deployment
+
+```bash
+python deployment/deploy_phase2a.py upgrade --target <deployment-root>/workspace-tools [--dry-run]
+python deployment/deploy_phase2a.py upgrade-rollback --target <deployment-root>/workspace-tools
+```
+
+Upgrade brings an existing clean installation to the source checkout's
+current snapshot (new modules, changed files, refreshed manifest). It
+first verifies the on-disk tree matches `deployment-record.json`
+exactly - any unrelated edit refuses - then journals the whole change
+with backups before writing, verifies post-write hashes, and rewrites
+the record last as the commit point. A failed apply rolls itself back;
+a stranded journal is recovered with `upgrade-rollback`. The sibling
+`catalog-state/` directory is never touched.
+
 Uninstalling is deleting the deployment root; the state directory is
 the only data and can be kept separately.

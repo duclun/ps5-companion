@@ -50,7 +50,7 @@ from pragmata_transfer import TransferError, validate_url, _atomic_json
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = catalog.CACHE / 'independent'
 SCHEMA_VERSION = 1
-ADAPTERS = {'manual-json', 'listing-json', 'feed-json', 'enrichment-json'}
+ADAPTERS = {'manual-json', 'listing-json', 'feed-json', 'enrichment-json', 'pegasus-json'}
 KINDS = {'base', 'update', 'dlc', 'bundle'}
 EVIDENCE_DIMENSIONS = ('listed', 'link_checked', 'downloaded', 'inspected', 'transferred', 'user_confirmed')
 DATE_SHAPE = re.compile(r'\d{4}-\d{2}-\d{2}\Z')

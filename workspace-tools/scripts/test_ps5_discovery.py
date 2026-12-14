@@ -14,7 +14,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ps5_local_catalog as local
 import ps5_discovery as discovery
+import ps5_pegasus as pegasus
 from pragmata_transfer import TransferError
+
+pegasus_identity = pegasus.link_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 FEED = 'https://feed.example.test/list'
@@ -653,6 +656,180 @@ class TestReReviewRegressions(DiscoveryCase):
         runs = json.loads((self.root / 'discovery' / 'feed-test' / 'runs.json').read_text())
         self.assertEqual(runs[-1]['status'], 'incomplete')
         self.assertEqual(summary['tombstones'], 0)
+
+    # ------------------------------------------------ pegasus adapter
+
+    def _pegasus_source(self):
+        registry = local.load_registry(self.root)
+        registry['sources'].append({
+            'id': 'pegasus-test', 'name': 'Pegasus fixture', 'enabled': True,
+            'adapter': 'pegasus-json', 'adapter_version': 1, 'schema_version': 1,
+            'policy': dict(local.POLICY_DEFAULTS, max_records=5000,
+                           max_bytes=16 * 1024 * 1024),
+            'discovery': {'version': 1, 'enabled': True,
+                          'start_url': 'https://pegasus.example.test/catalogs/dlps.json',
+                          'origins': [{'host': 'pegasus.example.test',
+                                       'path_prefix': '/catalogs/'}],
+                          'media_types': ['application/json'],
+                          'budgets': dict(local.DISCOVERY_DEFAULTS,
+                                           min_interval_seconds=0, max_retries=0),
+                          'deletion': 'tombstone-on-complete'}})
+        local.save_registry(self.root, registry)
+
+    def _pegasus_transport(self, document):
+        body = json.dumps(document).encode()
+        step = {'status': 200, 'headers': {'content-type': 'application/json'}, 'body': body}
+        return discovery.FixtureTransport(
+            {'https://pegasus.example.test/catalogs/dlps.json': [step]})
+
+    def test_pegasus_fixture_discovery_creates_candidates(self):
+        self._pegasus_source()
+        document = json.loads((Path(__file__).with_name('fixtures')
+                               / 'pegasus-dlps-trimmed.json').read_text())
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertGreater(summary['created'], 0)
+        # the trimmed fixture contains quarantined content (backports,
+        # a DLC-category conflict): deletion inference must stay off.
+        self.assertGreater(summary['rejected'], 0)
+        self.assertEqual(summary['tombstones'], 0)
+        self.assertTrue(summary['deletion_uncertain'])
+        candidates = local.load_candidates(self.root)['candidates']
+        self.assertTrue(any(c['source_id'] == 'pegasus-test' for c in candidates))
+
+    def test_pegasus_clean_document_can_complete_without_uncertainty(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Clean', 'category': 'game',
+             'description': 'Region: EUR',
+             'downloadLinks': [{'name': 'EUR 12.xx Base - Akirabox',
+                                'url': 'https://example.test/f/abc'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(summary['rejected'], 0)
+        self.assertFalse(summary['deletion_uncertain'])
+
+    def test_pegasus_malformed_link_is_quarantined_with_receipt(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Mixed', 'category': 'game',
+             'description': 'Region: EUR',
+             'downloadLinks': [
+                 {'name': 'EUR 12.xx Base - Akirabox', 'url': 'https://[bad/a'},
+                 {'name': 'EUR 12.xx Base - Rootz', 'url': 'https://example.test/f/ok'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(summary['rejected'], 1)
+        self.assertTrue(summary['deletion_uncertain'])
+        state = self.root / 'discovery' / 'pegasus-test'
+        self.assertTrue((state / 'runs.json').exists())
+        quarantines = json.loads((state / 'quarantines.json').read_text())
+        self.assertEqual(quarantines[-1]['reason'], 'link URL is malformed')
+        self.assertIn('link_id', quarantines[-1])
+        evidence = json.loads((state / 'pegasus-evidence.json').read_text())
+        self.assertIn('pegasus:PPSA12345:EUR:base', evidence)
+        multimap = json.loads((state / 'records.json').read_text())
+        self.assertIn('pegasus:PPSA12345:EUR:base', multimap)
+        # the valid link still produced a reviewable candidate
+        self.assertGreater(summary['created'], 0)
+
+    def test_pegasus_descriptive_parenthetical_blocks_deletion_inference(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Mystery', 'category': 'game',
+             'description': 'Region: USA',
+             'downloadLinks': [{'name': 'USA Mystery (Base Game) - Provider',
+                                'url': 'https://example.test/f/abc'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(summary['created'], 0)
+        self.assertEqual(summary['rejected'], 1)
+        self.assertTrue(summary['deletion_uncertain'])
+
+    def test_pegasus_evidence_keeps_changed_label_claims(self):
+        self._pegasus_source()
+        url = 'https://pegasus.example.test/catalogs/dlps.json'
+
+        def doc(version):
+            return {'name': 'DLPSGame', 'version': 1, 'packages': [
+                {'titleId': 'PPSA12345', 'title': 'Evolving', 'category': 'game',
+                 'description': 'Region: USA',
+                 'downloadLinks': [{'name': f'USA 12.xx Update {version} - First',
+                                    'url': 'https://example.test/f/abc'}]}]}
+
+        first = self.run_discovery(self._pegasus_transport(doc('01.003')),
+                                   source_id='pegasus-test')
+        self.assertEqual(first['status'], 'complete')
+        second = self.run_discovery(self._pegasus_transport(doc('01.004')),
+                                     source_id='pegasus-test')
+        self.assertEqual(second['status'], 'complete')
+        evidence = json.loads((self.root / 'discovery' / 'pegasus-test'
+                               / 'pegasus-evidence.json').read_text())
+        claims = evidence['pegasus:PPSA12345:USA:update'][
+            pegasus_identity('PPSA12345', 'https://example.test/f/abc')]
+        labels = [c['label'] for c in claims]
+        self.assertEqual(labels, ['USA 12.xx Update 01.003 - First',
+                                  'USA 12.xx Update 01.004 - First'])
+        self.assertNotEqual(claims[0]['first_run'], claims[1]['first_run'])
+        # an unchanged refresh adds no third claim, only last-seen moves
+        third = self.run_discovery(self._pegasus_transport(doc('01.004')),
+                                    source_id='pegasus-test')
+        self.assertEqual(third['status'], 'complete')
+        evidence = json.loads((self.root / 'discovery' / 'pegasus-test'
+                               / 'pegasus-evidence.json').read_text())
+        claims = evidence['pegasus:PPSA12345:USA:update'][
+            pegasus_identity('PPSA12345', 'https://example.test/f/abc')]
+        self.assertEqual(len(claims), 2)
+        self.assertEqual(claims[1]['last_run'], third['run_id'])
+
+    def test_pegasus_quarantine_carries_link_identity_for_classification(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Held', 'category': 'game',
+             'description': 'Region: USA',
+             'downloadLinks': [{'name': 'USA 10.xx BackPort 4.xx - Mediafire',
+                                'url': 'https://example.test/f/bp'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['rejected'], 1)
+        quarantines = json.loads((self.root / 'discovery' / 'pegasus-test'
+                                  / 'quarantines.json').read_text())
+        self.assertEqual(quarantines[-1]['link_id'],
+                         pegasus_identity('PPSA12345', 'https://example.test/f/bp'))
+
+    def test_pegasus_evidence_bounds_count_nested_links(self):
+        evidence = {'pegasus:PPSA12345:USA:base': [
+            {'link_id': f'sha256:{i:064x}', 'label': f'L{i}',
+             'url': f'https://example.test/{i}'} for i in range(5001)]}
+        discovery._save_evidence(self.root, 'pegasus-test', evidence, 'run-1', 'sha256:aaa')
+        stored = json.loads((self.root / 'discovery' / 'pegasus-test'
+                             / 'pegasus-evidence.json').read_text())
+        total = sum(len(group) for group in stored.values())
+        self.assertEqual(total, discovery.MAX_EVIDENCE_LINKS)
+        # repeated changed-body refreshes of an unchanged claim stay bounded
+        one = {'pegasus:PPSA12345:USA:base': [
+            {'link_id': 'sha256:beef', 'label': 'Same', 'url': 'https://example.test/x'}]}
+        for n in range(12):
+            discovery._save_evidence(self.root, 'pegasus-test', one, f'run-{n}',
+                                     f'sha256:{n:064x}')
+        stored = json.loads((self.root / 'discovery' / 'pegasus-test'
+                             / 'pegasus-evidence.json').read_text())
+        claim = stored['pegasus:PPSA12345:USA:base']['sha256:beef'][0]
+        self.assertLessEqual(len(claim['retrievals']), discovery.MAX_RETRIEVALS_PER_CLAIM)
+        self.assertEqual(claim['last_run'], 'run-11')
+
+    def test_pegasus_schema_drift_is_refused(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 2, 'packages': []}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'incomplete')
+        self.assertIn('schema drift', summary['error'])
+        self.assertEqual(local.load_candidates(self.root)['candidates'], [])
 
     def test_malformed_gzip_is_a_controlled_incomplete(self):
         step = {'status': 200, 'headers': {'content-type': 'application/json',

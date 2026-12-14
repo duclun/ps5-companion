@@ -1,0 +1,1336 @@
+{
+ "name": "DLPSGame",
+ "version": 1,
+ "packages": [
+  {
+   "titleId": "PPSA95454",
+   "title": "Max Payne 3 Complete Edition RePrescribed",
+   "createdAt": "2026-12-04T17:14:57.474Z",
+   "version": "01.005",
+   "category": "game",
+   "description": "Region: USA\nRelease note: exFAT format \u2014 FW 01.005 \u2014 4.xx and beyond\nContributor: pippo",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "USA exFAT 01.005 Base - DATA (exFAT) part 1",
+     "url": "https://example.test/c/NTrqm8-9"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - FileK (exFAT) part 1",
+     "url": "https://example.test/c/NTrqm8-9"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - AKIA (exFAT) part 1",
+     "url": "https://example.test/c/NTrqm8-9"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - VIKI (exFAT) part 1",
+     "url": "https://example.test/c/NTrqm8-9"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - AKIA (exFAT) part 2",
+     "url": "https://example.test/c/N-D01fp7"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - VIKI (exFAT) part 2",
+     "url": "https://example.test/c/N-D01fp7"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - DATA (exFAT) part 2",
+     "url": "https://example.test/c/N-D01fp7"
+    },
+    {
+     "name": "USA exFAT 01.005 Base - FileK (exFAT) part 2",
+     "url": "https://example.test/c/N-D01fp7"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA16256",
+   "title": "Metal Gear Solid Master Collection Vol 1 Bonus Content",
+   "createdAt": "2026-10-16T21:48:35.923Z",
+   "category": "game",
+   "description": "Variant: USA 10.xx\nRegion: USA\nRelease note: Working 10.xx \u2013 9.xx \u2013 8.xx \u2013 7.xx\nContributor: @High-Speed007\nPassword: DLPSGAME.COM\n\nVariant: Release 2\nContributor: pkg.games\n\nVariant: USA exFAT 01.500",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "USA 10.xx Base - Akirabox",
+     "url": "https://example.test/0rpmv6pnamRg/file"
+    },
+    {
+     "name": "USA 10.xx Base - Vikingfile",
+     "url": "https://example.test/f/NFurvzmzQC"
+    },
+    {
+     "name": "USA 10.xx Base - 1fichier",
+     "url": "https://example.test/?lmn967owagqzuut45um1"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Mediafire part 1",
+     "url": "https://example.test/file/h0ufw5h1ftbn17s/Backport_4XX+PPSA16256_%E2%80%93_USA_v01_000_Metal_Gear_Solid_Classic__By-[DLPSGAME.COM].zip/file"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Akirabox part 1",
+     "url": "https://example.test/EL73g6QPAm9B/file"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Vikingfile part 1",
+     "url": "https://example.test/f/RQ5Ktwh9CE"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - 1fichier part 1",
+     "url": "https://example.test/?v9ples9cagabl331hkyf"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Rootz part 1",
+     "url": "https://example.test/d/29rpdQ"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Mediafire part 2",
+     "url": "https://example.test/file/h0ufw5h1ftbn17s/Backport_4XX+PPSA16256_\u2013_USA_v01_000_Metal_Gear_Solid_Classic__By-[DLPSGAME.COM].zip/file"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Mediafire part 3",
+     "url": "https://example.test/file/1qw7ln5rgw8ygpy/Backport_5xx+PPSA16256_\u2013_USA_v01_000_Metal_Gear_Solid_Classic_Backport_5xx_By-[DLPSGAME.COM].zip/file"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Akirabox part 2",
+     "url": "https://example.test/vgKGxDpwQG8Q/file"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Vikingfile part 2",
+     "url": "https://example.test/f/VH57jQENnL"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - 1fichier part 2",
+     "url": "https://example.test/?uj1tuqc1gf4w9rqu8sza"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Rootz part 2",
+     "url": "https://example.test/d/11DRjc"
+    },
+    {
+     "name": "USA 10.xx BackPort 4.xx - Mediafire part 4",
+     "url": "https://example.test/file/1qw7ln5rgw8ygpy/Backport_5xx+PPSA16256_%E2%80%93_USA_v01_000_Metal_Gear_Solid_Classic_Backport_5xx_By-[DLPSGAME.COM].zip/file"
+    },
+    {
+     "name": "Release 2 Base - Rapidgator",
+     "url": "https://example.test/file/0762aff133d18a623cfc863c8947f2cb/PPSA16256-PS5-PS5.rar.html"
+    },
+    {
+     "name": "USA exFAT 01.500 Base - AKIA (exFAT)",
+     "url": "https://example.test/l76mZrd5bman/file"
+    },
+    {
+     "name": "USA exFAT 01.500 Base - VIKI (exFAT)",
+     "url": "https://example.test/f/0lPhxj5mQy"
+    },
+    {
+     "name": "USA exFAT 01.500 Base - DATA (exFAT)",
+     "url": "https://example.test/187p3mbd4k38"
+    },
+    {
+     "name": "USA exFAT 01.500 Base - FileK (exFAT)",
+     "url": "https://example.test/72925no3ay0c"
+    },
+    {
+     "name": "USA exFAT 01.500 Base - Vault (exFAT)",
+     "url": "https://example.test/3olg7phat4n4"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA17911",
+   "title": "Way of The Hunter 2",
+   "createdAt": "2026-12-11T12:45:44.244Z",
+   "category": "game",
+   "description": "Variant: EUR 12.xx\nRegion: EUR\nRelease note: by @ChestCakes and @DLPS Team Works on 12.xx and higher\nContributor: Thanks to ChestCakes for the Files, drakmor for ampr-emu and DecKerr97 GUI for the Bac",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) - Akirabox part 1",
+     "url": "https://example.test/RMKGJ0dxL31o/file"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) - Akirabox part 2",
+     "url": "https://example.test/qLQ365LNYm19/file"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) - Rootz part 1",
+     "url": "https://example.test/d/1leWSe"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) - Rootz part 2",
+     "url": "https://example.test/d/YyHlQ"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) - Vikingfile part 1",
+     "url": "https://example.test/f/zvNZchvHN3"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) - Vikingfile part 2",
+     "url": "https://example.test/f/LwsiQlJ66C"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Akirabox part 1",
+     "url": "https://example.test/0rpmvgPaD3Rg/file"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Akirabox part 2",
+     "url": "https://example.test/N2p3D0wDx3Ma/file"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Akirabox part 3",
+     "url": "https://example.test/M2BGwxbabmj4/file"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Rootz part 1",
+     "url": "https://example.test/d/rEaVE"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Rootz part 2",
+     "url": "https://example.test/d/vGRMm"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Rootz part 3",
+     "url": "https://example.test/d/1zsyP2"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Vikingfile part 1",
+     "url": "https://example.test/f/yIWBhZ6OYb"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Vikingfile part 2",
+     "url": "https://example.test/f/Ei9uazYEF3"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (DLC) (ZSTD) - Vikingfile part 3",
+     "url": "https://example.test/f/qW64g7QFX3"
+    },
+    {
+     "name": "EUR exFAT 01.000 Base - AKIA (exFAT)",
+     "url": "https://example.test/c/vSdGRdVR"
+    },
+    {
+     "name": "EUR exFAT 01.000 Base - VIKI (exFAT)",
+     "url": "https://example.test/c/vSdGRdVR"
+    },
+    {
+     "name": "EUR exFAT 01.000 Base - DATA (exFAT)",
+     "url": "https://example.test/c/vSdGRdVR"
+    },
+    {
+     "name": "EUR exFAT 01.000 Base - FileK (exFAT)",
+     "url": "https://example.test/c/vSdGRdVR"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA28864",
+   "title": "Edge of Memories Digital Deluxe Edition (DLC)",
+   "createdAt": "2026-12-06T12:32:21.833Z",
+   "version": "DLC",
+   "category": "dlc",
+   "description": "Region: EUR\nRelease note: Works on 12.xx and higher Deluxe Edition and Preorder DLC are unlocked after installing all 4 pkg in _DUPLEX_ folder: Info",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (Deluxe Edition and Preorder DLC) - Akirabox",
+     "url": "https://example.test/dkD3Y28V7zLQ/file"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (Deluxe Edition and Preorder DLC) - Rootz",
+     "url": "https://example.test/d/1zYJCi"
+    },
+    {
+     "name": "EUR 12.xx Game (v01.000.000) (Deluxe Edition and Preorder DLC) - Vikingfile",
+     "url": "https://example.test/f/1RkeXdlJrZ"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA03396",
+   "title": "The Last of Us Part I",
+   "createdAt": "2026-10-16T21:48:35.923Z",
+   "category": "game",
+   "description": "Variant: USA 9.xx\nRegion: USA\nRelease note: Naughty Dogs Debug Menus Pack (@Andrew2007/TheMagicalBlob) : Lets \u2013 Mediafire \u2013 Akia \u2013 Viki \u2013 1File Working 9.xx+\nContributor: @DUPLEX\nPassword: DLPSGAME.CO",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "USA 9.xx Base - Akirabox part 1",
+     "url": "https://example.test/dZxG54EdbzVj/file"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 1",
+     "url": "https://example.test/f/Vh7OtSA3qd"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 1",
+     "url": "https://example.test/?xql7k4vwcistp8k5jjui"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 1",
+     "url": "https://example.test/d/232AKW"
+    },
+    {
+     "name": "USA 9.xx Base - Mediafire",
+     "url": "https://example.test/file_premium/ro3213pwdrlb5rk/%28PS5%29_Naughty_Dogs_Debug_Menus_Pack.zip/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 2",
+     "url": "https://example.test/EL73g6Le9m9B/file"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 2",
+     "url": "https://example.test/f/50mhr9mMmZ"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 2",
+     "url": "https://example.test/?5j3te8wcdpz4la88hwew"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 3",
+     "url": "https://example.test/7d5GLvJV53xR/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 4",
+     "url": "https://example.test/wgWGqxQZdz4o/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 5",
+     "url": "https://example.test/QN9mEKvARz6d/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 6",
+     "url": "https://example.test/0rpmvLajgzRg/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 7",
+     "url": "https://example.test/Z9dzB46MEmk1/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 8",
+     "url": "https://example.test/RMKGJOx9Vm1o/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 9",
+     "url": "https://example.test/QN9mEKvApz6d/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 10",
+     "url": "https://example.test/0rpmvLajZzRg/file"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 3",
+     "url": "https://example.test/?ih2f6n6cru2eg4oxtxpr"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 4",
+     "url": "https://example.test/?p9sd9tgjw2r57jwahd5o"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 5",
+     "url": "https://example.test/?2xgv0zfgkrzxnd5mgrvx"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 6",
+     "url": "https://example.test/?suidxc3nl3s1v2xkgvor"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 7",
+     "url": "https://example.test/?lc0f6ioorsrnsf0y03it"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 8",
+     "url": "https://example.test/?1634851heqe5rfdrre0i"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 9",
+     "url": "https://example.test/?olmwkite9574t9vrm6s2"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 10",
+     "url": "https://example.test/?7rn45alplbj46zptpzfh"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 2",
+     "url": "https://example.test/d/tWdvc"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 3",
+     "url": "https://example.test/d/2AEjUO"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 4",
+     "url": "https://example.test/d/26Csgy"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 5",
+     "url": "https://example.test/d/11aLei"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 6",
+     "url": "https://example.test/d/xYUnA"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 7",
+     "url": "https://example.test/d/pUn44"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 8",
+     "url": "https://example.test/d/2EGaLw"
+    },
+    {
+     "name": "USA 9.xx Base - Rootz part 9",
+     "url": "https://example.test/d/1y9Axs"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 11",
+     "url": "https://example.test/RMKGJDBv431o/file"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 11",
+     "url": "https://example.test/?7p18wpzhrteo4yd0w5fu"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 12",
+     "url": "https://example.test/qw1zeYQKZzXy/file"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 3",
+     "url": "https://example.test/f/EzNVkgQv5w"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 13",
+     "url": "https://example.test/rk9zKwLDXz0l/file"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 12",
+     "url": "https://example.test/?qrmhwfvsbhob6afuvbwb"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 14",
+     "url": "https://example.test/QN9mEYgrpm6d/file"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 13",
+     "url": "https://example.test/?2rh9ad8b310jkui2oe6y"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 15",
+     "url": "https://example.test/RMKGJko21m1o/file"
+    },
+    {
+     "name": "USA 9.xx Base - Akirabox part 16",
+     "url": "https://example.test/0PdzyWM90meA/file"
+    },
+    {
+     "name": "USA 9.xx Base - 1fichier part 14",
+     "url": "https://example.test/?569yw0cvyjf9jxiknh5p"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 1",
+     "url": "https://example.test/f/KolD7vXgxX"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 2",
+     "url": "https://example.test/f/PlZWq4gGv1"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 3",
+     "url": "https://example.test/f/TDOhKesAhZ"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 4",
+     "url": "https://example.test/f/iZ6EeqLt48"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 5",
+     "url": "https://example.test/f/R7jOqMOwOY"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 6",
+     "url": "https://example.test/f/NCNewqB6Hc"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 7",
+     "url": "https://example.test/f/zHqiUN52QB"
+    },
+    {
+     "name": "USA 9.xx Base - Vikingfile part 8",
+     "url": "https://example.test/f/YRsy6m0M3Z"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 1",
+     "url": "https://example.test/fffh7vgox23s"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 2",
+     "url": "https://example.test/i2dzaegxlmid"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 3",
+     "url": "https://example.test/7xz299deq8wx"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 4",
+     "url": "https://example.test/9wp30zbnw3v2"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 5",
+     "url": "https://example.test/ho4550rn4xqe"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 6",
+     "url": "https://example.test/jty9uh1b825e"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 7",
+     "url": "https://example.test/hi4r4lwj8uop"
+    },
+    {
+     "name": "USA 9.xx Base - Buzzheavier part 8",
+     "url": "https://example.test/6vdnriouqypm"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - Mediafire",
+     "url": "https://example.test/file/yzajjst0fhpm4to/[DLPSGAME.COM]-4xx[PPSA03396][02.000.000].rar/file"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - Akirabox part 1",
+     "url": "https://example.test/7d5GLvYkb3xR/file"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - Vikingfile",
+     "url": "https://example.test/f/G9WZBNNsL4"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - 1fichier part 1",
+     "url": "https://example.test/?sh731h2amubvi0gmhetq"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - Buzzheavier",
+     "url": "https://example.test/qzhb565udwrk"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - Rootz",
+     "url": "https://example.test/d/MW1VQ"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - Akirabox part 2",
+     "url": "https://example.test/b5OzdRnDamB8/file"
+    },
+    {
+     "name": "USA 9.xx BackPort 4.xx - 1fichier part 2",
+     "url": "https://example.test/?7mc1os6ieffjhb9qmhji"
+    },
+    {
+     "name": "USA 9.xx Update 01.003 - Akirabox",
+     "url": "https://example.test/ex5z2knxeGKq/file"
+    },
+    {
+     "name": "USA 9.xx Update 01.003 - 1fichier",
+     "url": "https://example.test/?t3q97ghta6a66cheyh1n"
+    },
+    {
+     "name": "USA 9.xx BackPort 5.xx - Akirabox",
+     "url": "https://example.test/EL73gjkoym9B/file"
+    },
+    {
+     "name": "USA 9.xx BackPort 5.xx - 1fichier",
+     "url": "https://example.test/?g8d90bcpa9fx8nas501m"
+    },
+    {
+     "name": "USA 9.xx DLC (@Pkykzhack) - Akirabox",
+     "url": "https://example.test/ex5z21YyB3Kq/file"
+    },
+    {
+     "name": "USA 9.xx DLC (@Pkykzhack) - Vikingfile",
+     "url": "https://example.test/f/Ur2NpgqjPq"
+    },
+    {
+     "name": "USA 9.xx DLC (@Pkykzhack) - 1fichier",
+     "url": "https://example.test/?djlt362fdvq2qtqyxe1w"
+    },
+    {
+     "name": "USA 9.xx DLC (@Pkykzhack) - Mediafire",
+     "url": "https://example.test/file/r6axhyew6zixcvo/[DLPSGAME.COM]-+ALL+DLC+-+[PPSA03396].rar/file"
+    },
+    {
+     "name": "USA 9.xx DLC (@Pkykzhack) - Buzzheavier",
+     "url": "https://example.test/sqez3i41osjd"
+    },
+    {
+     "name": "USA 9.xx DLC (@Pkykzhack) - Rootz",
+     "url": "https://example.test/d/KkJrE"
+    },
+    {
+     "name": "USA 10.01 Base - Vikingfile",
+     "url": "https://example.test/f/Alpc4yAtFG"
+    },
+    {
+     "name": "USA 10.01 Base - Gofile",
+     "url": "https://example.test/d/EizNi9"
+    },
+    {
+     "name": "Release 3 Base - Akirabox",
+     "url": "https://example.test/APVmaBvRd3Xo/file"
+    },
+    {
+     "name": "USA 10.xx Base - Vikingfile",
+     "url": "https://example.test/f/9EsLz6SWe7"
+    },
+    {
+     "name": "USA 10.xx Base - Gofile",
+     "url": "https://example.test/d/UlsU9W"
+    },
+    {
+     "name": "USA 10.xx Base - Vikingfile",
+     "url": "https://example.test/f/VvFQeJr3LV"
+    },
+    {
+     "name": "USA 10.xx Base - Vikingfile",
+     "url": "https://example.test/f/p8R90Ls8cB"
+    },
+    {
+     "name": "USA 10.xx Base - Vikingfile part 1",
+     "url": "https://example.test/f/AQ6TKpYOVC"
+    },
+    {
+     "name": "USA 10.xx Base - Vikingfile part 2",
+     "url": "https://example.test/f/SHsJh8RSQk"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 1",
+     "url": "https://example.test/file/91eede179b7677a48b94389f87b7a765/PPSA03396-app0-(PKG.GAMES)-PS5.rar.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 2",
+     "url": "https://example.test/file/526a521e715941b0fcc5f1fd2742d491/PPSA03396.(.02.000.)-(PKG.GAMES)-PS5.rar.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 3",
+     "url": "https://example.test/file/8ad67484aeb035147538c69835ffffd1/PPSA03396.(v01.003)-(PKG.GAMES)-PS5.rar.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 4",
+     "url": "https://example.test/file/cd3bd5ee4ee76d7a65160db6eec767a3/PPSA03396.-The.Last.of.Us.Part.1.Remake.By.BADERLINK.ARABIC-(PKG.GAMES)-PS5.zip.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 5",
+     "url": "https://example.test/file/8a55a4630bf10581fbc7d373be19c791/FILES.THE.LAST.OF.US.1.ARABIC.V1.003.4.XX..High.FW.By.BADERLINK-PS5.zip.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 6",
+     "url": "https://example.test/file/d77d0bdd2d3f75c3a85f7eff0f5fd416/PPSA03396-(PKG.GAMES)-PS5.rar.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 7",
+     "url": "https://example.test/file/8f8219f565d9ed6e2e3a514e15c6648b/PPSA03396_Backport_The_Last_of_Us_4_XX_BETA_TEST_BY_BADERLINK-PS5.zip.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 8",
+     "url": "https://example.test/file/6d37b75ba48234aecd431e2329dcd908/The.Last.of.Us.Part.1.PPSA07642.01.003.PS5.-by-SAMAR-KSA-(PKG.GAMES)-PS5.rar.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 9",
+     "url": "https://example.test/file/7a5d847871d0d70bb870963809d77ceb/THE.LAST.OF.US.1.ARABIC.Screen.Language.only-PS5.rar.html"
+    },
+    {
+     "name": "Release 10 Base - Rapidgator part 10",
+     "url": "https://example.test/file/c3ba6cf05dbfdd0e09a216bb2c71ae65/The.Last.of.Us.Part.I.01.003.PPSA07642-PS5.rar.html"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA17231",
+   "title": "SpellForce Conquest of Eo",
+   "createdAt": "2026-10-16T21:48:35.923Z",
+   "category": "game",
+   "description": "Variant: EUR 7.xx\nRegion: EUR\nRelease note: Works on 7.xx and higher\nContributor: @SiESPTA\n\nVariant: v01.004.300\nRelease note: SpellForce Conquest of Eo (Bundle DLCs)(v01.004.300) \u2013 BP 4.xx \u2013 PPSA1723",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "EUR 7.xx Game (v01.004.300) (Bundle DLCs) - 1fichier",
+     "url": "https://example.test/?x5j7rw1crnuxqg41nv4g"
+    },
+    {
+     "name": "EUR 7.xx Game (v01.004.300) (Bundle DLCs) - Mediafire",
+     "url": "https://example.test/file/znosbrhoq3qqz4d/[DLPSGAME.COM]-1.004.300+PPSA17231+PS5.rar/file"
+    },
+    {
+     "name": "EUR 7.xx Game (v01.004.300) (Bundle DLCs) - Akirabox",
+     "url": "https://example.test/APVma0AVjGXo/file"
+    },
+    {
+     "name": "EUR 7.xx Game (v01.004.300) (Bundle DLCs) - Vikingfile",
+     "url": "https://example.test/f/bTiKAh938L"
+    },
+    {
+     "name": "EUR 7.xx Game (v01.004.300) (Bundle DLCs) - Rootz",
+     "url": "https://example.test/d/1gqaEi"
+    },
+    {
+     "name": "EUR 7.xx BackPort 4.xx - Akirabox",
+     "url": "https://example.test/0PdzyQdD8zeA/file"
+    },
+    {
+     "name": "EUR 7.xx BackPort 4.xx - Vikingfile",
+     "url": "https://example.test/f/8JnQ3BguGe"
+    },
+    {
+     "name": "EUR 7.xx BackPort 4.xx - 1fichier",
+     "url": "https://example.test/?6prbhikp49ksqtwqle1z"
+    },
+    {
+     "name": "EUR 7.xx BackPort 4.xx - Mediafire",
+     "url": "https://example.test/file/icijimhf2cqhd0a/[DLPSGAME.COM]-FW_4xx_PPSA17231_01_004_300_backport_files.zip/file"
+    },
+    {
+     "name": "EUR 7.xx BackPort 4.xx - Rootz",
+     "url": "https://example.test/d/1WO3Jw"
+    },
+    {
+     "name": "v01.004.300 Base - Akirabox",
+     "url": "https://example.test/EL73g0DA9z9B/file"
+    },
+    {
+     "name": "v01.004.300 Base - Vikingfile",
+     "url": "https://example.test/f/fbf4YmbhMu"
+    },
+    {
+     "name": "EUR exFAT 01.004.300 Base - AKIA (exFAT)",
+     "url": "https://example.test/EL73g0DA9z9B/file"
+    },
+    {
+     "name": "EUR exFAT 01.004.300 Base - VIKI (exFAT)",
+     "url": "https://example.test/f/fbf4YmbhMu"
+    },
+    {
+     "name": "EUR exFAT 01.004.300 Base - DATA (exFAT)",
+     "url": "https://example.test/h3atjuwz66ju"
+    },
+    {
+     "name": "EUR exFAT 01.004.300 Base - FileK (exFAT)",
+     "url": "https://example.test/3qqkscihav1g"
+    },
+    {
+     "name": "EUR exFAT 01.004.300 Base - Vault (exFAT)",
+     "url": "https://example.test/57as5a8spido"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA36082",
+   "title": "Hades 2",
+   "createdAt": "2026-10-16T21:48:35.923Z",
+   "category": "game",
+   "description": "Variant: 12.xx\nRelease note: Works on 12.xx and higher\nContributor: Thanks to DUPLEX for the Files and PSVIETHOA for the BackPort\nPassword: DLPSGAME.COM\n\nVariant: EUR exFAT 01.006\nRegion: EUR\nRelease ",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "12.xx Base - Akirabox",
+     "url": "https://example.test/l5YzMZyn9GyO/file"
+    },
+    {
+     "name": "12.xx Base - Rootz",
+     "url": "https://example.test/d/1XkFkW"
+    },
+    {
+     "name": "12.xx Base - Vikingfile",
+     "url": "https://example.test/f/01Hd1ekRsp"
+    },
+    {
+     "name": "EUR exFAT 01.006 Base - DataNodes",
+     "url": "https://example.test/ux7j0dl0g6ph/PPSA36082.7z"
+    },
+    {
+     "name": "EUR exFAT 01.006 Base - FileKeeper",
+     "url": "https://example.test/3v5mk0h7hrse/PPSA36082.7z"
+    },
+    {
+     "name": "EUR exFAT 01.006 Base - Akirabox",
+     "url": "https://example.test/jJD3Ve02ama5/file"
+    },
+    {
+     "name": "EUR exFAT 01.006 Base - Vikingfile",
+     "url": "https://example.test/f/zLL0YgGL0S"
+    }
+   ]
+  },
+  {
+   "titleId": "PPSA01649",
+   "title": "Call of Duty Modern Warfare 3",
+   "createdAt": "2026-10-16T21:48:35.923Z",
+   "category": "game",
+   "description": "Variant: USA 12.xx\nRegion: USA\nRelease note: Working 12.xx to 9.xx All DLC size after Extract \u2014 172 GB After extract ALL DLC move folders DLC to folder game Campaign \u2013 Multiplayer both work There is i",
+   "downloadSource": "https://example.test/source-page",
+   "downloadLinks": [
+    {
+     "name": "USA 12.xx Base - Gofile",
+     "url": "https://example.test/d/DdU09h"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 1",
+     "url": "https://example.test/d/CjX0a"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 2",
+     "url": "https://example.test/d/1PPllw"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 3",
+     "url": "https://example.test/d/8hgDA"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 4",
+     "url": "https://example.test/d/1TRcdU"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 1",
+     "url": "https://example.test/rk9zKWYrXz0l/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 2",
+     "url": "https://example.test/l76mZr6Rpman/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 3",
+     "url": "https://example.test/dkD3YwlVOGLQ/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 4",
+     "url": "https://example.test/2bJG8bKpq3OB/file"
+    },
+    {
+     "name": "USA 12.xx Base - 1fichier part 1",
+     "url": "https://example.test/?e8txn9zm4l6yaaiu2ntl"
+    },
+    {
+     "name": "USA 12.xx Base - 1fichier part 2",
+     "url": "https://example.test/?n3n6rsd9nbufb3dotjvz"
+    },
+    {
+     "name": "USA 12.xx Base - 1fichier part 3",
+     "url": "https://example.test/?6n7jtppc7nf4b1n6duqz"
+    },
+    {
+     "name": "USA 12.xx Base - 1fichier part 4",
+     "url": "https://example.test/?pyikld5j1fcvneupq947"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 5",
+     "url": "https://example.test/d/1LNuuO"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 5",
+     "url": "https://example.test/LK0G1bqeem91/file"
+    },
+    {
+     "name": "USA 12.xx Base - 1fichier part 5",
+     "url": "https://example.test/?knkgreuzk22e7b6ryqsw"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 6",
+     "url": "https://example.test/0PdzyX4x63eA/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 7",
+     "url": "https://example.test/9AqGQZArnmMn/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 8",
+     "url": "https://example.test/0JgG752983oY/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 9",
+     "url": "https://example.test/QN9mEqlL4m6d/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 10",
+     "url": "https://example.test/0rpmvpKwAzRg/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 11",
+     "url": "https://example.test/M2BGwPAZkmj4/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 12",
+     "url": "https://example.test/2WVGrdkPq3kx/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 13",
+     "url": "https://example.test/rk9zKWbLQz0l/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 14",
+     "url": "https://example.test/qPez442j9zOY/file"
+    },
+    {
+     "name": "USA 12.xx Base - Akirabox part 15",
+     "url": "https://example.test/E1x3AWwLvGyk/file"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 1",
+     "url": "https://example.test/f/I3rjSHbdCi"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 2",
+     "url": "https://example.test/f/660ewIYBPG"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 3",
+     "url": "https://example.test/f/UeBzD7lfBB"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 4",
+     "url": "https://example.test/f/6oxhKmrqD1"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 5",
+     "url": "https://example.test/f/fzluQvDYk5"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 6",
+     "url": "https://example.test/f/gx3skG31OB"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 7",
+     "url": "https://example.test/f/gUyMXV4GkN"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 8",
+     "url": "https://example.test/f/72WMIP5ZZQ"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 9",
+     "url": "https://example.test/f/PfHq6AmrJQ"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 10",
+     "url": "https://example.test/f/HQyKkY79j2"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 6",
+     "url": "https://example.test/d/1xy8g4"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 7",
+     "url": "https://example.test/d/dECFk"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 8",
+     "url": "https://example.test/d/1twHoW"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 9",
+     "url": "https://example.test/d/185vG4"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 10",
+     "url": "https://example.test/d/1444Se"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 11",
+     "url": "https://example.test/d/22VrDU"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 12",
+     "url": "https://example.test/d/1oXLBA"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 13",
+     "url": "https://example.test/d/1kVUJc"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 14",
+     "url": "https://example.test/d/br6Tw"
+    },
+    {
+     "name": "USA 12.xx Base - Rootz part 15",
+     "url": "https://example.test/d/juo8u"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 1",
+     "url": "https://example.test/f/p03EINkCHP"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 2",
+     "url": "https://example.test/f/KAXtp7Z3N9"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 3",
+     "url": "https://example.test/f/wTBZ2fp7Nu"
+    },
+    {
+     "name": "USA 12.xx Base - Vikingfile part 4",
+     "url": "https://example.test/f/J3wu82nUMm"
+    },
+    {
+     "name": "USA 12.xx All DLC - Gofile",
+     "url": "https://example.test/d/Y7LFVy"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 1",
+     "url": "https://example.test/d/1Dq4vI"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 2",
+     "url": "https://example.test/d/JQ8xs"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 3",
+     "url": "https://example.test/d/RTqgy"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 4",
+     "url": "https://example.test/d/1W6Nf6"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 5",
+     "url": "https://example.test/d/1Hrvmq"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 6",
+     "url": "https://example.test/d/19qE4"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 7",
+     "url": "https://example.test/d/5Bh1U"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 8",
+     "url": "https://example.test/d/NRzpQ"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 9",
+     "url": "https://example.test/d/1S4Wrg"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 1",
+     "url": "https://example.test/ex5z25lBD3Kq/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 2",
+     "url": "https://example.test/Zvqzl7oAa3aD/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 3",
+     "url": "https://example.test/BnkmWvwEQGR0/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 4",
+     "url": "https://example.test/jar3XlVZg32d/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 5",
+     "url": "https://example.test/dkD3YwlgJGLQ/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 6",
+     "url": "https://example.test/7d5GLZ1eL3xR/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 7",
+     "url": "https://example.test/9AqGQZxlJmMn/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 8",
+     "url": "https://example.test/jJD3VDWp5Ga5/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 9",
+     "url": "https://example.test/M2BGwPkWOmj4/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 1",
+     "url": "https://example.test/?csrjvss9mll7uad3f4hf"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 2",
+     "url": "https://example.test/?l6eqw89kww7tliytdo6g"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 3",
+     "url": "https://example.test/?upwy2vwfshn8n8xoamjh"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 4",
+     "url": "https://example.test/?tg61ir4tz290o2p5l5jh"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 5",
+     "url": "https://example.test/?9enxq2rrtjke60wgnppt"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 6",
+     "url": "https://example.test/?er236eq9rc29wrp4h5wc"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 7",
+     "url": "https://example.test/?zz8v1h66rh4b837i33ms"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 8",
+     "url": "https://example.test/?25pk77kk8shhddgvolco"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 9",
+     "url": "https://example.test/?ogo5o9a06sojx6fjjgaw"
+    },
+    {
+     "name": "USA 12.xx All DLC - Rootz part 10",
+     "url": "https://example.test/d/2EQl60"
+    },
+    {
+     "name": "USA 12.xx All DLC - Akirabox part 10",
+     "url": "https://example.test/M2BGwPkqRmj4/file"
+    },
+    {
+     "name": "USA 12.xx All DLC - 1fichier part 10",
+     "url": "https://example.test/?13eosvipb2bd22w6e3nq"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 1",
+     "url": "https://example.test/f/91Rhyfhihu"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 2",
+     "url": "https://example.test/f/l6SKjgOr9l"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 3",
+     "url": "https://example.test/f/LC1uhIviyf"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 4",
+     "url": "https://example.test/f/0iJuir33j7"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 5",
+     "url": "https://example.test/f/jCYet9klC9"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 6",
+     "url": "https://example.test/f/ku6YLXmGXV"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 7",
+     "url": "https://example.test/f/q6KroViOWH"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 8",
+     "url": "https://example.test/f/tei4kQ8ZCj"
+    },
+    {
+     "name": "USA 12.xx All DLC - Vikingfile part 9",
+     "url": "https://example.test/f/bPKhWodZ6j"
+    },
+    {
+     "name": "USA 12.xx BackPort 4.xx - Akirabox",
+     "url": "https://example.test/vgKGxX718G8Q/file"
+    },
+    {
+     "name": "USA 12.xx BackPort 4.xx - Vikingfile",
+     "url": "https://example.test/f/8QbNKr8d8p"
+    },
+    {
+     "name": "USA 12.xx BackPort 4.xx - Rootz",
+     "url": "https://example.test/d/RCB28"
+    },
+    {
+     "name": "USA 12.xx BackPort 4.xx - 1fichier",
+     "url": "https://example.test/?jlut06wm4aulpnn8h7os"
+    },
+    {
+     "name": "USA 12.xx BackPort 4.xx - Mediafire",
+     "url": "https://example.test/file/7fpik8ymk0zfszd/[DLPSGAME.COM]-FW+4xx+PPSA01649+(01.055.000)+backport+files.zip/file"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Akirabox part 1",
+     "url": "https://example.test/M2BGwPALpmj4/file"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Akirabox part 2",
+     "url": "https://example.test/vgKGxXe78G8Q/file"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Akirabox part 3",
+     "url": "https://example.test/EL73g7wka39B/file"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Akirabox part 4",
+     "url": "https://example.test/2WVGrdkWg3kx/file"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Akirabox part 5",
+     "url": "https://example.test/Z9dzBPrB5mk1/file"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Vikingfile part 1",
+     "url": "https://example.test/f/cwTC5l8l1P"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Vikingfile part 2",
+     "url": "https://example.test/f/xlRc54pPxB"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Vikingfile part 3",
+     "url": "https://example.test/f/Z6nTtTZ4y7"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Vikingfile part 4",
+     "url": "https://example.test/f/9AW7KDBA7B"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Vikingfile part 5",
+     "url": "https://example.test/f/O211BwFNmV"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Rootz part 1",
+     "url": "https://example.test/d/1L2hsW"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Rootz part 2",
+     "url": "https://example.test/d/8MTBI"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Rootz part 3",
+     "url": "https://example.test/d/COK2q"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Rootz part 4",
+     "url": "https://example.test/d/1H0r0y"
+    },
+    {
+     "name": "USA 12.xx DLC Campaign - Rootz part 5",
+     "url": "https://example.test/d/1ZH9ou"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 1",
+     "url": "https://example.test/gXeGOAZqP3Aa/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 2",
+     "url": "https://example.test/qLQ36q2EYm19/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 3",
+     "url": "https://example.test/N2p3DPxWx3Ma/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 4",
+     "url": "https://example.test/vgKGxXeKnG8Q/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 5",
+     "url": "https://example.test/RMKGJKPN8m1o/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 6",
+     "url": "https://example.test/Z9dzBPrqqmk1/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 7",
+     "url": "https://example.test/Y2xm0o206GRO/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 8",
+     "url": "https://example.test/LK0G1b20Nm91/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Akirabox part 9",
+     "url": "https://example.test/E9Qz9X25J3OL/file"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 1",
+     "url": "https://example.test/f/30nzeWRIuB"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 2",
+     "url": "https://example.test/f/dzuj4SKP37"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 3",
+     "url": "https://example.test/f/Kp8xvNZj1R"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 4",
+     "url": "https://example.test/f/sp1OU0Zvsa"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 5",
+     "url": "https://example.test/f/aa8nrQINcf"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 6",
+     "url": "https://example.test/f/hWkIGGArJ1"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 7",
+     "url": "https://example.test/f/LobzVlaRfr"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 8",
+     "url": "https://example.test/f/yyq8BdcsZt"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Vikingfile part 9",
+     "url": "https://example.test/f/62d2kuse69"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 1",
+     "url": "https://example.test/d/1J9kQq"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 2",
+     "url": "https://example.test/d/2Renw"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 3",
+     "url": "https://example.test/d/1F7tZI"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 4",
+     "url": "https://example.test/d/AVMX2"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 5",
+     "url": "https://example.test/d/EXDOa"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 6",
+     "url": "https://example.test/d/1RDS5o"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 7",
+     "url": "https://example.test/d/17a3aC"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 8",
+     "url": "https://example.test/d/2GERPs"
+    },
+    {
+     "name": "USA 12.xx DLC Multiplayer - Rootz part 9",
+     "url": "https://example.test/d/1BbuRk"
+    },
+    {
+     "name": "exFAT v01.055 Base - Akirabox part 1",
+     "url": "https://example.test/gXeGOAbqA3Aa/file"
+    },
+    {
+     "name": "exFAT v01.055 Base - Vikingfile part 1",
+     "url": "https://example.test/f/U48ns21DSO"
+    },
+    {
+     "name": "exFAT v01.055 Base - Vikingfile part 2",
+     "url": "https://example.test/f/SWQjvCe7ZS"
+    },
+    {
+     "name": "exFAT v01.055 Base - Akirabox part 2",
+     "url": "https://example.test/jJD3VDWWaGa5/file"
+    }
+   ]
+  }
+ ]
+}

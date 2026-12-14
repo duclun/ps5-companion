@@ -39,7 +39,10 @@ import zlib
 from urllib.parse import urlsplit, urlunsplit
 
 import ps5_local_catalog as local
+import ps5_pegasus as pegasus
 from pragmata_transfer import TransferError, _atomic_json
+
+DISCOVERY_ADAPTERS = ('feed-json', 'pegasus-json')
 
 MAX_REDIRECTS = 5
 MAX_RUNS_KEPT = 50
@@ -224,6 +227,94 @@ def _load_json_state(path, default):
     if not path.exists():
         return default
     return local._load_json(path, 64 * 1024 * 1024, default)
+
+
+MAX_QUARANTINES_KEPT = 200
+
+
+def _append_quarantines(root, source_id, run_id, quarantines):
+    """Persist per-item quarantine reasons (bounded, most recent kept)
+    with their stable link identities - never raw credential-bearing
+    URLs beyond the source's own stored evidence."""
+    path = _state_dir(root, source_id) / 'quarantines.json'
+    entries = _load_json_state(path, [])
+    for item in quarantines:
+        entries.append({'run_id': run_id, 'at': local.now(), **item})
+    _atomic_json(path, entries[-MAX_QUARANTINES_KEPT:])
+
+
+MAX_EVIDENCE_LINKS = 5000
+MAX_CLAIMS_PER_LINK = 10
+MAX_RETRIEVALS_PER_CLAIM = 8
+MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
+
+
+def _link_freshness(claims):
+    return max((c.get('last_at', '') for c in claims), default='')
+
+
+def _trim_evidence(stored):
+    """Enforce the evidence bounds across ALL dimensions: total link
+    identities (counted nested, not per record group), claims per
+    link, retrievals per claim, and total serialized bytes. Retention
+    is explicit and recency-based: the least-recently-observed links
+    are evicted first (whole record groups only when every link in
+    them is stale); eviction is the documented trade-off of a bounded
+    review store, never a silent per-claim edit."""
+    total_links = sum(len(group) for group in stored.values())
+
+    def evict_oldest_link():
+        victim = None
+        for rid, group in stored.items():
+            for link_id, claims in group.items():
+                fresh = _link_freshness(claims)
+                if victim is None or fresh < victim[0]:
+                    victim = (fresh, rid, link_id)
+        if victim is None:
+            return False
+        _, rid, link_id = victim
+        del stored[rid][link_id]
+        if not stored[rid]:
+            del stored[rid]
+        return True
+
+    while total_links > MAX_EVIDENCE_LINKS and evict_oldest_link():
+        total_links -= 1
+    while len(json.dumps(stored)) > MAX_EVIDENCE_BYTES and evict_oldest_link():
+        pass
+    return stored
+
+
+def _save_evidence(root, source_id, evidence, run_id, retrieval):
+    """Persist the adapter's per-record link evidence as a bounded
+    claim history: each stable link ID keeps every DISTINCT claim
+    (label + URL) ever observed for it, with first/last run and
+    retrieval references. An unchanged refresh only advances the
+    existing claim's last-seen markers - it is not a new claim - while
+    a changed label at the same URL is preserved alongside the old
+    one, so contradictory or evolving origins stay reviewable."""
+    path = _state_dir(root, source_id) / 'pegasus-evidence.json'
+    stored = _load_json_state(path, {})
+    for rid, entries in evidence.items():
+        slot = stored.setdefault(rid, {})
+        for entry in entries:
+            claims = slot.setdefault(entry['link_id'], [])
+            match = next((c for c in claims
+                          if c['label'] == entry['label'] and c['url'] == entry['url']), None)
+            if match is None:
+                claims.append({'label': entry['label'], 'url': entry['url'],
+                               'first_run': run_id, 'last_run': run_id,
+                               'first_at': local.now(), 'last_at': local.now(),
+                               'retrievals': [retrieval]})
+                if len(claims) > MAX_CLAIMS_PER_LINK:
+                    del claims[:-MAX_CLAIMS_PER_LINK]
+            else:
+                match['last_run'] = run_id
+                match['last_at'] = local.now()
+                if retrieval not in match['retrievals']:
+                    match['retrievals'].append(retrieval)
+                    del match['retrievals'][:-MAX_RETRIEVALS_PER_CLAIM]
+    _atomic_json(path, _trim_evidence(stored))
 
 
 def _append_run(root, source_id, record):
@@ -437,7 +528,7 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
     source = local._source(registry, source_id)
     if not source['enabled']:
         raise TransferError(f'source {source_id} is disabled in the registry')
-    if source['adapter'] != 'feed-json':
+    if source['adapter'] not in DISCOVERY_ADAPTERS:
         raise TransferError(f'source {source_id}: adapter {source["adapter"]!r} is not a discovery adapter')
     policy = local.discovery_policy(source)
     if policy is None or not policy['enabled']:
@@ -502,12 +593,35 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
                 document = json.loads(body.decode('utf-8-sig'))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise Incomplete(f'listing page is not valid JSON at {local.redact_url(url)}') from exc
-            if not isinstance(document, dict) or not isinstance(document.get('records'), list):
-                raise Incomplete(f'listing page has no records list at {local.redact_url(url)}')
-            records = document['records']
-            next_url = document.get('next')
+            page_quarantined = 0
+            if source['adapter'] == 'pegasus-json':
+                # The Pegasus document is a single bounded page; the
+                # adapter converts packages to listing records and
+                # reports what it had to quarantine (which the caller
+                # treats as deletion-uncertainty, like any rejection).
+                # Quarantine reasons and per-link evidence persist to
+                # the source state so review can explain every item.
+                try:
+                    records, quarantines, evidence = pegasus.parse_document(document)
+                except pegasus.SchemaError as exc:
+                    raise Incomplete(f'pegasus document refused: {exc}') from exc
+                except (ValueError, TypeError) as exc:
+                    raise Incomplete(f'pegasus document could not be parsed: {exc}') from exc
+                page_quarantined = len(quarantines)
+                if quarantines and not dry_run:
+                    _append_quarantines(root, source_id, run_id, quarantines)
+                if evidence and not dry_run:
+                    _save_evidence(root, source_id, evidence, run_id,
+                                   'sha256:' + hashlib.sha256(body).hexdigest())
+                next_url = None
+            else:
+                if not isinstance(document, dict) or not isinstance(document.get('records'), list):
+                    raise Incomplete(f'listing page has no records list at {local.redact_url(url)}')
+                records = document['records']
+                next_url = document.get('next')
             if next_url is not None:
                 next_url = validate_target(next_url, policy)
+            totals['rejected'] += page_quarantined
             if dry_run:
                 for record in records:
                     try:
@@ -610,6 +724,7 @@ def discover_status(root, source_id=None):
         state = _state_dir(root, sid)
         report[sid] = {'checkpoint': _load_json_state(state / 'checkpoint.json', None),
                        'runs': _load_json_state(state / 'runs.json', [])[-5:],
+                       'quarantines': _load_json_state(state / 'quarantines.json', [])[-10:],
                        'cancel_requested': (state / 'cancel.flag').exists()}
     return _redact_deep(report)
 
