@@ -366,6 +366,66 @@ class TestInstall(unittest.TestCase):
             self.assertEqual(deploy.cmd_install(self.args()), 2)
         self.assertFalse((self.target / 'deployment-record.json').exists())
 
+    def _evolve_source(self):
+        """Advance the fake source: change one payload, add the new
+        module + fixture, refresh the manifest."""
+        (self.source / 'scripts/tool.py').write_bytes(b'tool code v2\n')
+        (self.source / 'scripts/newmod.py').write_bytes(b'new module\n')
+        fixture = self.source / 'scripts' / 'fixtures'
+        fixture.mkdir(parents=True, exist_ok=True)
+        (fixture / 'data.json').write_bytes(b'{"sample": true}\n')
+        manifest = {'files': {'scripts/tool.py': sha(b'tool code v2\n'),
+                              'scripts/other.py': sha(b'other code\n'),
+                              'scripts/newmod.py': sha(b'new module\n'),
+                              'scripts/fixtures/data.json': sha(b'{"sample": true}\n')}}
+        (self.source / 'snapshot-sha256.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+    def test_upgrade_applies_new_file_set_and_preserves_state(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        state = self.tmp / 'deploy' / 'catalog-state'
+        state.mkdir(parents=True)
+        (state / 'keep.json').write_text('{"mine": true}')
+        self._evolve_source()
+        self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade')), 0)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code v2\n')
+        self.assertEqual((self.target / 'scripts/newmod.py').read_bytes(), b'new module\n')
+        self.assertEqual((state / 'keep.json').read_text(), '{"mine": true}')
+        record = json.loads((self.target / 'deployment-record.json').read_text())
+        self.assertEqual(record['files']['scripts/newmod.py'], sha(b'new module\n'))
+        self.assertIn('upgraded_at', record)
+        # Repeat is a clean no-op.
+        self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade')), 0)
+
+    def test_upgrade_refuses_unrelated_edit(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        (self.target / 'scripts/other.py').write_bytes(b'user edit\n')
+        self._evolve_source()
+        self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade')), 2)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+
+    def test_upgrade_failure_rolls_back(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self._evolve_source()
+        real_write = deploy._atomic_write
+
+        def failing_write(path, data):
+            if Path(path).name == 'newmod.py':
+                raise OSError('simulated interruption')
+            return real_write(path, data)
+
+        with mock.patch.object(deploy, '_atomic_write', failing_write):
+            self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade')), 2)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+        self.assertFalse((self.target / 'scripts/newmod.py').exists())
+        record = json.loads((self.target / 'deployment-record.json').read_text())
+        self.assertNotIn('upgraded_at', record)
+
+    def test_upgrade_dry_run_writes_nothing(self):
+        self.assertEqual(deploy.cmd_install(self.args()), 0)
+        self._evolve_source()
+        self.assertEqual(deploy.cmd_upgrade(self.args(mode='upgrade', dry_run=True)), 0)
+        self.assertEqual((self.target / 'scripts/tool.py').read_bytes(), b'tool code\n')
+
     def _link(self, link, target_path):
         try:
             link.symlink_to(target_path, target_is_directory=target_path.is_dir())

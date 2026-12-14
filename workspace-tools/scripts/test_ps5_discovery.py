@@ -708,6 +708,45 @@ class TestReReviewRegressions(DiscoveryCase):
         self.assertEqual(summary['rejected'], 0)
         self.assertFalse(summary['deletion_uncertain'])
 
+    def test_pegasus_malformed_link_is_quarantined_with_receipt(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Mixed', 'category': 'game',
+             'description': 'Region: EUR',
+             'downloadLinks': [
+                 {'name': 'EUR 12.xx Base - Akirabox', 'url': 'https://[bad/a'},
+                 {'name': 'EUR 12.xx Base - Rootz', 'url': 'https://example.test/f/ok'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(summary['rejected'], 1)
+        self.assertTrue(summary['deletion_uncertain'])
+        state = self.root / 'discovery' / 'pegasus-test'
+        self.assertTrue((state / 'runs.json').exists())
+        quarantines = json.loads((state / 'quarantines.json').read_text())
+        self.assertEqual(quarantines[-1]['reason'], 'link URL is malformed')
+        self.assertIn('link_id', quarantines[-1])
+        evidence = json.loads((state / 'pegasus-evidence.json').read_text())
+        self.assertIn('pegasus:PPSA12345:EUR:base', evidence)
+        multimap = json.loads((state / 'records.json').read_text())
+        self.assertIn('pegasus:PPSA12345:EUR:base', multimap)
+        # the valid link still produced a reviewable candidate
+        self.assertGreater(summary['created'], 0)
+
+    def test_pegasus_descriptive_parenthetical_blocks_deletion_inference(self):
+        self._pegasus_source()
+        document = {'name': 'DLPSGame', 'version': 1, 'packages': [
+            {'titleId': 'PPSA12345', 'title': 'Mystery', 'category': 'game',
+             'description': 'Region: USA',
+             'downloadLinks': [{'name': 'USA Mystery (Base Game) - Provider',
+                                'url': 'https://example.test/f/abc'}]}]}
+        summary = self.run_discovery(self._pegasus_transport(document),
+                                     source_id='pegasus-test')
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(summary['created'], 0)
+        self.assertEqual(summary['rejected'], 1)
+        self.assertTrue(summary['deletion_uncertain'])
+
     def test_pegasus_schema_drift_is_refused(self):
         self._pegasus_source()
         document = {'name': 'DLPSGame', 'version': 2, 'packages': []}

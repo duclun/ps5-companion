@@ -66,7 +66,7 @@ class TestLabels(unittest.TestCase):
 
 class TestPackages(unittest.TestCase):
     def test_basic_record_shape(self):
-        records, held = pegasus.parse_package(package())
+        records, held, _ev = pegasus.parse_package(package())
         self.assertEqual(held, [])
         self.assertEqual(len(records), 1)
         record = records[0]
@@ -78,23 +78,23 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(contribution['format'], 'unknown')
 
     def test_ps4_identity_accepted(self):
-        records, held = pegasus.parse_package(package(titleId='CUSA12345'))
+        records, held, _ev = pegasus.parse_package(package(titleId='CUSA12345'))
         self.assertEqual(len(records), 1)
         self.assertEqual(held, [])
 
     def test_unsupported_identity_quarantined(self):
-        records, held = pegasus.parse_package(package(titleId='XXXX12345'))
+        records, held, _ev = pegasus.parse_package(package(titleId='XXXX12345'))
         self.assertEqual(records, [])
         self.assertEqual(held[0]['reason'], 'unsupported title identity')
 
     def test_region_falls_back_to_description(self):
-        records, held = pegasus.parse_package(package(
+        records, held, _ev = pegasus.parse_package(package(
             downloadLinks=[{'name': '12.xx Base - Akirabox',
                             'url': 'https://example.test/f/abc'}]))
         self.assertEqual(records[0]['region'], 'EUR')
 
     def test_missing_region_quarantined(self):
-        records, held = pegasus.parse_package(package(
+        records, held, _ev = pegasus.parse_package(package(
             description='no region here',
             downloadLinks=[{'name': '12.xx Base - Akirabox',
                             'url': 'https://example.test/f/abc'}]))
@@ -102,7 +102,7 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(held[0]['reason'], 'link region is not declared')
 
     def test_update_and_dlc_declare_requires(self):
-        records, _ = pegasus.parse_package(package(downloadLinks=[
+        records, _, _ev = pegasus.parse_package(package(downloadLinks=[
             {'name': 'EUR 9.xx Update 01.003 - Akirabox', 'url': 'https://example.test/u/1'},
             {'name': 'EUR 9.xx DLC - Akirabox', 'url': 'https://example.test/d/1'}]))
         by_kind = {r['kind']: r for r in records}
@@ -110,7 +110,7 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(by_kind['dlc']['requires']['title_id'], 'PPSA12345')
 
     def test_dlc_category_conflicts_quarantined(self):
-        records, held = pegasus.parse_package(package(
+        records, held, _ev = pegasus.parse_package(package(
             category='dlc',
             downloadLinks=[{'name': 'EUR 12.xx Game (v01.000.000) (DLC) - Akirabox',
                             'url': 'https://example.test/f/abc'}]))
@@ -120,21 +120,21 @@ class TestPackages(unittest.TestCase):
 
     def test_query_token_filename_and_exact_url(self):
         url = 'https://example.test/?lmn967owagqzuut45um1'
-        records, held = pegasus.parse_package(package(
+        records, held, _ev = pegasus.parse_package(package(
             downloadLinks=[{'name': 'EUR 12.xx Base - 1fichier', 'url': url}]))
         self.assertEqual(held, [])
         self.assertEqual(records[0]['sources'][0]['filename'], 'lmn967owagqzuut45um1')
         self.assertEqual(records[0]['sources'][0]['url'], url)
 
     def test_affiliate_query_quarantined(self):
-        records, held = pegasus.parse_package(package(
+        records, held, _ev = pegasus.parse_package(package(
             downloadLinks=[{'name': 'EUR 12.xx Base - 1fichier',
                             'url': 'https://example.test/?abc&af=4186346'}]))
         self.assertEqual(records, [])
         self.assertEqual(held[0]['reason'], 'link URL has no safe filename')
 
     def test_non_https_quarantined(self):
-        records, held = pegasus.parse_package(package(
+        records, held, _ev = pegasus.parse_package(package(
             downloadLinks=[{'name': 'EUR 12.xx Base - Akirabox',
                             'url': 'http://example.test/f/abc'}]))
         self.assertEqual(records, [])
@@ -143,7 +143,7 @@ class TestPackages(unittest.TestCase):
     def test_chunking_at_canonical_cap(self):
         links = [{'name': f'EUR 12.xx Base - Provider{i % 3} part {i}',
                   'url': f'https://example.test/f/{i}'} for i in range(40)]
-        records, held = pegasus.parse_package(package(downloadLinks=links))
+        records, held, _ev = pegasus.parse_package(package(downloadLinks=links))
         self.assertEqual(held, [])
         self.assertEqual(sorted(len(r['sources']) for r in records), [8, 32])
         self.assertTrue(all(r['identity'] if 'identity' in r else True for r in records))
@@ -160,7 +160,7 @@ class TestDocument(unittest.TestCase):
 
     def test_trimmed_fixture(self):
         document = json.loads(FIXTURE.read_text())
-        records, held = pegasus.parse_document(document)
+        records, held, _ev = pegasus.parse_document(document)
         self.assertGreaterEqual(len(records), 12)
         reasons = {h['reason'] for h in held}
         self.assertIn('backport variant has no canonical kind', reasons)
@@ -174,3 +174,57 @@ class TestDocument(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestReviewFixes(unittest.TestCase):
+    def test_descriptive_parentheticals_are_not_kind_tokens(self):
+        for name in ('USA Mystery (Base Game) - Provider',
+                     'USA Mystery (Update notes) - Provider'):
+            label = pegasus.parse_label(name)
+            self.assertIsNone(label['kind'], name)
+
+    def test_conflicting_kind_claims_quarantine(self):
+        label = pegasus.parse_label('USA Base Update 01.003 - Provider')
+        self.assertIsNotNone(label['unsupported'])
+        records, held, _ = pegasus.parse_package(package(downloadLinks=[
+            {'name': 'USA Base Update 01.003 - Provider',
+             'url': 'https://example.test/f/abc'}]))
+        self.assertEqual(records, [])
+        self.assertEqual(held[0]['reason'], 'conflicting kind claims in link label')
+
+    def test_exfat_fixture_grammar(self):
+        label = pegasus.parse_label('USA exFAT 01.005 Base - DATA (exFAT) part 1')
+        self.assertEqual(label['format_hint'], 'exfat')
+        self.assertEqual(label['version'], '01.005')
+        self.assertEqual(label['kind'], 'base')
+        records, held, _ = pegasus.parse_package(package(
+            description='Region: USA',
+            downloadLinks=[{'name': 'USA exFAT 01.005 Base - DATA (exFAT) part 1',
+                            'url': 'https://example.test/f/abc'}]))
+        self.assertEqual(held, [])
+        self.assertEqual(records[0]['sources'][0]['content_format'], 'exfat')
+
+    def test_exfat_variant_does_not_collapse_in_dedup(self):
+        import ps5_local_catalog as local
+        source = {'id': 'pegasus-dlps', 'policy': dict(local.POLICY_DEFAULTS)}
+        plain, _, _ = pegasus.parse_package(package(downloadLinks=[
+            {'name': 'EUR 12.xx Base - Akirabox', 'url': 'https://example.test/f/abc'}]))
+        exfat, _, _ = pegasus.parse_package(package(downloadLinks=[
+            {'name': 'EUR exFAT 12.xx Base - Akirabox', 'url': 'https://example.test/f/abc'}]))
+        key = lambda rec: local.normalize_record(rec, source, 'sha256:x', local.now())[2][0]['contribution_id']
+        self.assertNotEqual(key(plain[0]), key(exfat[0]))
+
+    def test_malformed_url_quarantined_not_raised(self):
+        records, held, _ = pegasus.parse_package(package(downloadLinks=[
+            {'name': 'EUR 12.xx Base - Akirabox', 'url': 'https://[bad/a'}]))
+        self.assertEqual(records, [])
+        self.assertEqual(held[0]['reason'], 'link URL is malformed')
+        self.assertIn('link_id', held[0])
+
+    def test_stable_record_and_link_identity(self):
+        records, _, evidence = pegasus.parse_package(package())
+        self.assertEqual(records[0]['id'], 'pegasus:PPSA12345:EUR:base')
+        entry = evidence['pegasus:PPSA12345:EUR:base'][0]
+        self.assertEqual(entry['link_id'],
+                         pegasus.link_identity('PPSA12345', 'https://example.test/f/abc'))
+        self.assertEqual(entry['label'], 'EUR 12.xx Base - Akirabox')

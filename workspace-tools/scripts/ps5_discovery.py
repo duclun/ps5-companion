@@ -229,6 +229,36 @@ def _load_json_state(path, default):
     return local._load_json(path, 64 * 1024 * 1024, default)
 
 
+MAX_QUARANTINES_KEPT = 200
+
+
+def _append_quarantines(root, source_id, run_id, quarantines):
+    """Persist per-item quarantine reasons (bounded, most recent kept)
+    with their stable link identities - never raw credential-bearing
+    URLs beyond the source's own stored evidence."""
+    path = _state_dir(root, source_id) / 'quarantines.json'
+    entries = _load_json_state(path, [])
+    for item in quarantines:
+        entries.append({'run_id': run_id, 'at': local.now(), **item})
+    _atomic_json(path, entries[-MAX_QUARANTINES_KEPT:])
+
+
+def _save_evidence(root, source_id, evidence):
+    """Persist the adapter's per-record link evidence (declared package
+    identity -> originating link identities, labels and exact URLs) so
+    the review state can explain a conversion without re-fetching."""
+    path = _state_dir(root, source_id) / 'pegasus-evidence.json'
+    stored = _load_json_state(path, {})
+    for rid, entries in evidence.items():
+        slot = stored.setdefault(rid, [])
+        known = {entry['link_id'] for entry in slot}
+        for entry in entries:
+            if entry['link_id'] not in known:
+                slot.append(entry)
+                known.add(entry['link_id'])
+    _atomic_json(path, stored)
+
+
 def _append_run(root, source_id, record):
     path = _state_dir(root, source_id) / 'runs.json'
     runs = _load_json_state(path, [])
@@ -509,13 +539,21 @@ def discover(root, source_id, *, transport=None, dry_run=False, resume=False,
             if source['adapter'] == 'pegasus-json':
                 # The Pegasus document is a single bounded page; the
                 # adapter converts packages to listing records and
-                # counts what it had to quarantine (which the caller
+                # reports what it had to quarantine (which the caller
                 # treats as deletion-uncertainty, like any rejection).
+                # Quarantine reasons and per-link evidence persist to
+                # the source state so review can explain every item.
                 try:
-                    records, quarantines = pegasus.parse_document(document)
+                    records, quarantines, evidence = pegasus.parse_document(document)
                 except pegasus.SchemaError as exc:
                     raise Incomplete(f'pegasus document refused: {exc}') from exc
+                except (ValueError, TypeError) as exc:
+                    raise Incomplete(f'pegasus document could not be parsed: {exc}') from exc
                 page_quarantined = len(quarantines)
+                if quarantines and not dry_run:
+                    _append_quarantines(root, source_id, run_id, quarantines)
+                if evidence and not dry_run:
+                    _save_evidence(root, source_id, evidence)
                 next_url = None
             else:
                 if not isinstance(document, dict) or not isinstance(document.get('records'), list):
@@ -627,6 +665,7 @@ def discover_status(root, source_id=None):
         state = _state_dir(root, sid)
         report[sid] = {'checkpoint': _load_json_state(state / 'checkpoint.json', None),
                        'runs': _load_json_state(state / 'runs.json', [])[-5:],
+                       'quarantines': _load_json_state(state / 'quarantines.json', [])[-10:],
                        'cancel_requested': (state / 'cancel.flag').exists()}
     return _redact_deep(report)
 

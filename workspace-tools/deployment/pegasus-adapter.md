@@ -31,14 +31,27 @@ title IDs are PPSA (PS5); CUSA (PS4) is accepted by the same rule.
   Anything else quarantines the package.
 - Per link, the label grammar observed in the document is parsed for:
   region token (`USA|EUR|JPN|ASIA|HK|KOR`, leading), firmware family
-  (`12.xx` -> `max_firmware` claim), kind token (`Base`/`Game` ->
-  base, `Update` -> update, `(DLC)` or a bare `DLC`/`DLCs` token ->
-  dlc, `Bundle`/`(Bundle DLCs)` -> bundle), game version
-  (`(v01.000.000)` or `Update 01.003`), provider (the trailing
-  ` - X` segment, else the URL host) and multipart volume
-  (trailing `part N`). Descriptive parentheticals (e.g. "(Deluxe
-  Edition and Preorder DLC)") are not kind tokens. The description's
+  (`12.xx` -> `max_firmware` claim), kind, game version
+  (`(v01.000.000)`, `Update 01.003`, or a bare `01.005` token),
+  provider (the trailing ` - X` segment, else the URL host) and
+  multipart volume (trailing `part N`). One bounded grammar governs
+  kind: tokens count only OUTSIDE descriptive parentheticals, plus
+  the two explicit markers `(DLC)` and `(Bundle DLCs)`, which refine a
+  bare base claim (a game offered as its DLC/bundle variant) and
+  conflict with anything else. Two distinct kind claims quarantine
+  the link; descriptive text such as "(Base Game)" or "(Deluxe
+  Edition and Preorder DLC)" is never a kind token. The description's
   `Region: X` line is a fallback for links with no region token.
+- An `exFAT` claim (label token or `(exFAT)` marker) describes the
+  content layout, so it lands in the canonical `content_format`
+  field, separate from the outer archive `format`; the two variants
+  of one artifact therefore never dedup-collapse.
+- Every emitted record carries a stable ID
+  (`pegasus:<titleId>:<region>:<kind>`) from declared values only;
+  the discovery layer persists per-record link evidence (link
+  identity = hash of title ID + exact URL, label, URL) and per-item
+  quarantine reasons under the source's state directory, so review
+  can explain every conversion and every refusal.
 - Records group by (region, kind) and chunk at the canonical
   32-sources-per-record cap (same-identity records in one import merge
   into one candidate, as Phase 1 already defines). Non-base records

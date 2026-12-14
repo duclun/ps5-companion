@@ -75,11 +75,11 @@ MANAGED = {
     'scripts/ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': '352d982724e855b2d62b21c168c0a9243162e9059439fa04652ea176237a0f44'},
+        'new': 'ff1384e3f71391f91e4cef7d96c802275b1611cb9ae16c4b69f76a66215bc651'},
     'scripts/test_ps5_discovery.py': {
         'action': 'add',
         'old': None,
-        'new': '195e0bfa1080d0bf43a64663fe13fe4cacf23daa2cfb47153f0ebccaa38866bd'},
+        'new': '07fe55d6ed13228eafa079c636bcd2166466090c8800209593f4a286e1b9c206'},
 }
 MANIFEST = 'snapshot-sha256.json'
 
@@ -489,6 +489,201 @@ def _safe_rel(rel):
     return all(part not in ('', '.', '..') for part in parts)
 
 
+UPGRADE_JOURNAL = 'upgrade-journal.json'
+UPGRADE_BACKUP = '.upgrade-backup'
+
+
+def _upgrade_restore(target, journal):
+    """Undo an upgrade from its journal: restore backed-up pre-state
+    bytes, remove files the upgrade added, and restore the old record.
+    Returns a list of problems encountered."""
+    problems = []
+    backup = target / UPGRADE_BACKUP
+    for entry in reversed(journal['entries']):
+        dest = Path(entry['path'])
+        try:
+            if entry['pre'] is None:
+                dest.unlink(missing_ok=True)
+            else:
+                saved = backup / entry['backup']
+                _atomic_write(dest, saved.read_bytes())
+                if sha256(dest) != entry['pre']:
+                    problems.append(f'restore hash mismatch for {dest}')
+        except OSError as exc:
+            problems.append(f'restore failed for {dest}: {exc}')
+    return problems
+
+
+def cmd_upgrade(args):
+    """Guarded upgrade of an INSTALL-mode deployment to the source
+    checkout's current snapshot: the on-disk tree must match the
+    deployment record exactly (any unrelated edit refuses), every new
+    payload comes from the verified source manifest/tooling, the whole
+    change is journaled with backups before the first write, post-write
+    hashes are verified, and the deployment record is rewritten last
+    as the commit point. The catalog-state directory (a sibling of the
+    target) is never touched. A failed apply rolls itself back; a
+    stranded journal can be rolled back with upgrade-rollback."""
+    source = repo_root()
+    target = args.target
+    record_path = target / 'deployment-record.json'
+    try:
+        record = json.loads(record_path.read_text())
+        old_files, old_tooling = record['files'], record['tooling']
+        if not isinstance(old_files, dict) or not isinstance(old_tooling, dict):
+            raise ValueError('record shape')
+    except (OSError, json.JSONDecodeError, ValueError, KeyError) as exc:
+        print(f'REFUSED: no readable install-mode deployment record at {record_path} ({exc})')
+        return 2
+    problems = []
+    for rel, digest in {**old_files, **old_tooling}.items():
+        dest = target / rel
+        if not dest.exists():
+            problems.append(f'{rel}: recorded file is missing; state does not match the record')
+        elif sha256(dest) != digest:
+            problems.append(f'{rel}: content differs from the deployment record; refusing')
+    launcher_dest = target.parent / 'local-catalog.sh'
+    if record.get('launcher_sha256'):
+        if not launcher_dest.exists() or sha256(launcher_dest) != record['launcher_sha256']:
+            problems.append('local-catalog.sh: launcher differs from the deployment record')
+    try:
+        manifest = json.loads((source / MANIFEST).read_text())
+        pins = manifest['files']
+        if not isinstance(pins, dict):
+            raise ValueError('files is not a mapping')
+    except (OSError, json.JSONDecodeError, ValueError, KeyError) as exc:
+        print(f'REFUSED: source snapshot manifest unreadable/malformed: {exc}')
+        return 2
+    plan = []  # (dest, frozen bytes, post hash, pre hash or None, label)
+
+    def stage(source_path, dest, label, recorded):
+        if not source_path.exists():
+            problems.append(f'{label}: missing from the source checkout')
+            return None
+        data = source_path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        pre = sha256(dest) if dest.exists() else None
+        if pre is not None and pre != recorded and pre != digest:
+            problems.append(f'{label}: unexpected on-disk content; refusing')
+        if pre == digest:
+            return digest
+        plan.append((dest, data, digest, pre, label))
+        return digest
+
+    new_tooling = {}
+    for rel, pin in pins.items():
+        if not _safe_rel(rel) or not _is_hash(pin):
+            problems.append(f'manifest entry {rel!r}: invalid path or hash; refusing')
+            continue
+        source_file = source / rel
+        if not source_file.exists() or sha256(source_file) != pin:
+            problems.append(f'source file {rel} does not match the snapshot manifest')
+            continue
+        stage(source_file, target / rel, rel, old_files.get(rel))
+    # The target manifest is bound by the record itself: its files map
+    # must equal the recorded set, or the tree was edited out of band.
+    target_manifest = target / MANIFEST
+    if target_manifest.exists():
+        try:
+            current = json.loads(target_manifest.read_text())
+            if current.get('files') != old_files:
+                problems.append('snapshot-sha256.json: target manifest does not match the '
+                                'deployment record; refusing')
+            elif sha256(target_manifest) != hashlib.sha256(
+                    (source / MANIFEST).read_bytes()).hexdigest():
+                plan.append((target_manifest, (source / MANIFEST).read_bytes(),
+                             hashlib.sha256((source / MANIFEST).read_bytes()).hexdigest(),
+                             sha256(target_manifest), MANIFEST))
+        except (OSError, json.JSONDecodeError):
+            problems.append('snapshot-sha256.json: target manifest is unreadable; refusing')
+    else:
+        plan.append((target_manifest, (source / MANIFEST).read_bytes(),
+                     hashlib.sha256((source / MANIFEST).read_bytes()).hexdigest(),
+                     None, MANIFEST))
+    tooling = source / 'deployment'
+    launcher = None
+    if tooling.exists():
+        for path in sorted(tooling.rglob('*')):
+            if not path.is_file() or '__pycache__' in path.parts:
+                continue
+            rel = str(path.relative_to(source))
+            digest = stage(path, target / rel, rel, old_tooling.get(rel))
+            if digest:
+                new_tooling[rel] = digest
+                if path.name == 'local-catalog.sh':
+                    launcher = (path.read_bytes(), digest)
+    if launcher is not None:
+        pre = sha256(launcher_dest) if launcher_dest.exists() else None
+        if pre != launcher[1]:
+            plan.append((launcher_dest, launcher[0], launcher[1], pre, 'local-catalog.sh'))
+    if problems:
+        for problem in problems:
+            print(f'REFUSED: {problem}')
+        return 2
+    if args.dry_run:
+        print(f'dry-run upgrade plan: {len(plan)} files to update/add, state untouched')
+        return 0
+    if not plan:
+        print('already up to date with the source snapshot; nothing to do')
+        return 0
+    backup = target / UPGRADE_BACKUP
+    backup.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for index, (dest, data, digest, pre, label) in enumerate(plan):
+        saved = None
+        if pre is not None:
+            saved = f'{index}'
+            (backup / saved).write_bytes(dest.read_bytes())
+        entries.append({'path': str(dest), 'pre': pre, 'post': digest, 'backup': saved})
+    journal = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'entries': entries,
+               'record_pre_sha256': sha256(record_path)}
+    _atomic_write(target / UPGRADE_JOURNAL, (json.dumps(journal, indent=2) + '\n').encode())
+    try:
+        for dest, data, digest, pre, label in plan:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(dest, data)
+            if sha256(dest) != digest:
+                raise OSError(f'post-write verification failed for {dest}')
+        if launcher is not None and launcher_dest.exists():
+            launcher_dest.chmod(0o755)
+    except OSError as exc:
+        restore_problems = _upgrade_restore(target, journal)
+        print(f'UPGRADE FAILED: {exc}; rolled back '
+              f'({len(restore_problems)} restore problem(s))')
+        return 2
+    new_record = dict(record)
+    new_record.update({
+        'files': dict(pins), 'tooling': new_tooling,
+        'launcher_sha256': launcher[1] if launcher else record.get('launcher_sha256'),
+        'bootstrap_tool_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        'previous_bootstrap_tool_sha256': record.get('bootstrap_tool_sha256'),
+        'snapshot_manifest_sha256': hashlib.sha256((source / MANIFEST).read_bytes()).hexdigest(),
+        'upgraded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z')})
+    _atomic_write(record_path, (json.dumps(new_record, indent=2) + '\n').encode())
+    (target / UPGRADE_JOURNAL).unlink(missing_ok=True)
+    shutil.rmtree(backup, ignore_errors=True)
+    print(f'upgraded {len(plan)} files; deployment record updated; catalog state untouched')
+    return 0
+
+
+def cmd_upgrade_rollback(args):
+    target = args.target
+    journal_path = target / UPGRADE_JOURNAL
+    if not journal_path.exists():
+        print('REFUSED: no upgrade journal found (nothing to roll back)')
+        return 2
+    journal = json.loads(journal_path.read_text())
+    problems = _upgrade_restore(target, journal)
+    if problems:
+        for problem in problems:
+            print(f'REFUSED: {problem}')
+        return 2
+    journal_path.unlink(missing_ok=True)
+    shutil.rmtree(target / UPGRADE_BACKUP, ignore_errors=True)
+    print('upgrade rolled back from its journal; deployment record was not rewritten')
+    return 0
+
+
 def cmd_install(args):
     """Clean install into an empty target. Builds a COMPLETE output
     plan first - manifest-listed payloads, the manifest itself, the
@@ -629,7 +824,8 @@ def cmd_install(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback', 'install'])
+    parser.add_argument('mode', choices=['preflight', 'deploy', 'rollback', 'install',
+                                         'upgrade', 'upgrade-rollback'])
     parser.add_argument('--target', type=Path, required=True,
                         help='the deployed workspace-tools directory')
     parser.add_argument('--backup', type=Path, help='backup directory (rollback mode)')
@@ -638,6 +834,10 @@ def main(argv=None):
     args.target = args.target.resolve()
     if args.mode == 'install':
         return cmd_install(args)
+    if args.mode == 'upgrade':
+        return cmd_upgrade(args)
+    if args.mode == 'upgrade-rollback':
+        return cmd_upgrade_rollback(args)
     if not (args.target / 'scripts').exists():
         print(f'REFUSED: {args.target} does not look like a workspace-tools tree (no scripts/)')
         return 2
