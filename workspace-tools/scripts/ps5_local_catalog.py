@@ -50,7 +50,7 @@ from pragmata_transfer import TransferError, validate_url, _atomic_json
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = catalog.CACHE / 'independent'
 SCHEMA_VERSION = 1
-ADAPTERS = {'manual-json', 'listing-json'}
+ADAPTERS = {'manual-json', 'listing-json', 'feed-json', 'enrichment-json'}
 KINDS = {'base', 'update', 'dlc', 'bundle'}
 EVIDENCE_DIMENSIONS = ('listed', 'link_checked', 'downloaded', 'inspected', 'transferred', 'user_confirmed')
 DATE_SHAPE = re.compile(r'\d{4}-\d{2}-\d{2}\Z')
@@ -67,6 +67,19 @@ POLICY_DEFAULTS = {'max_records': 1000, 'max_bytes': 4 * 1024 * 1024, 'max_sourc
 METADATA_FIELDS = ('title', 'developer', 'publisher', 'release_date', 'description')
 OVERRIDE_FIELDS = METADATA_FIELDS + ('genres',)
 MAX_OBSERVATIONS = 10000
+# Phase 2A discovery policies (issue #7): per-source, versioned, and
+# bounded by hard caps so a registry edit cannot widen a crawl beyond the
+# limits the issue sets. Defaults are the issue's defaults; a source may
+# only be stricter without a documented cap change.
+DISCOVERY_DEFAULTS = {'max_requests': 50, 'max_pages': 10, 'max_seconds': 120,
+                      'max_response_bytes': 8 * 1024 * 1024, 'max_total_bytes': 32 * 1024 * 1024,
+                      'min_interval_seconds': 1, 'max_retries': 2}
+DISCOVERY_CAPS = {'max_requests': 200, 'max_pages': 50, 'max_seconds': 600,
+                  'max_response_bytes': 32 * 1024 * 1024, 'max_total_bytes': 128 * 1024 * 1024,
+                  'min_interval_seconds': 3600, 'max_retries': 5}
+DISCOVERY_MEDIA_TYPES = {'application/json'}
+DISCOVERY_DELETION_MODES = {'tombstone-on-complete', 'none'}
+HOSTNAME = re.compile(r'(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$')
 REQUIRED_SNAPSHOT_FILES = {'canonical.json', 'catalog.js', 'provenance.json'}
 
 
@@ -169,7 +182,68 @@ def validate_registry(document):
             value = policy.get(field, POLICY_DEFAULTS[field])
             if type(value) is not int or not 0 < value <= cap:
                 raise TransferError(f'source {sid}: policy {field} must be an integer within 1..{cap}')
+        if 'discovery' in source:
+            validate_discovery(source)
     return document
+
+
+def discovery_policy(source):
+    """The effective Phase 2A discovery policy for a source, or None."""
+    discovery = source.get('discovery')
+    if not isinstance(discovery, dict):
+        return None
+    budgets = dict(DISCOVERY_DEFAULTS)
+    budgets.update(discovery.get('budgets') or {})
+    return {'version': discovery.get('version', 1),
+            'enabled': discovery.get('enabled', False),
+            'start_url': discovery.get('start_url'),
+            'origins': discovery.get('origins') or [],
+            'media_types': discovery.get('media_types') or ['application/json'],
+            'budgets': budgets,
+            'deletion': discovery.get('deletion', 'tombstone-on-complete'),
+            'allow_loopback_http': discovery.get('allow_loopback_http', False)}
+
+
+def validate_discovery(source):
+    sid = source.get('id')
+    discovery = source.get('discovery')
+    if not isinstance(discovery, dict):
+        raise TransferError(f'source {sid}: discovery must be an object')
+    if discovery.get('version', 1) != 1:
+        raise TransferError(f'source {sid}: unsupported discovery policy version')
+    if not isinstance(discovery.get('enabled', False), bool):
+        raise TransferError(f'source {sid}: discovery enabled must be a boolean')
+    start_url = discovery.get('start_url')
+    if not isinstance(start_url, str) or len(start_url) > POLICY_CAPS['max_url_length']:
+        raise TransferError(f'source {sid}: discovery start_url must be a bounded string')
+    origins = discovery.get('origins')
+    if not isinstance(origins, list) or not origins or len(origins) > 16:
+        raise TransferError(f'source {sid}: discovery origins must list 1..16 origins')
+    for origin in origins:
+        host = str(origin.get('host', '')) if isinstance(origin, dict) else ''
+        if host != 'localhost' and not HOSTNAME.fullmatch(host):
+            raise TransferError(f'source {sid}: discovery origin host is invalid')
+        prefix = origin.get('path_prefix', '/')
+        if not isinstance(prefix, str) or not prefix.startswith('/') or len(prefix) > 512:
+            raise TransferError(f'source {sid}: discovery origin path_prefix must start with /')
+    media = discovery.get('media_types', ['application/json'])
+    if not isinstance(media, list) or not media or not set(media) <= DISCOVERY_MEDIA_TYPES:
+        raise TransferError(f'source {sid}: unsupported discovery media types {media!r}')
+    budgets = discovery.get('budgets', {})
+    if not isinstance(budgets, dict):
+        raise TransferError(f'source {sid}: discovery budgets must be an object')
+    for field, cap in DISCOVERY_CAPS.items():
+        value = budgets.get(field, DISCOVERY_DEFAULTS[field])
+        if field in ('min_interval_seconds', 'max_retries'):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= cap:
+                raise TransferError(f'source {sid}: discovery budget {field} must be within 0..{cap}')
+        elif type(value) is not int or not 0 < value <= cap:
+            raise TransferError(f'source {sid}: discovery budget {field} must be an integer within 1..{cap}')
+    if discovery.get('deletion', 'tombstone-on-complete') not in DISCOVERY_DELETION_MODES:
+        raise TransferError(f'source {sid}: unsupported discovery deletion mode')
+    if not isinstance(discovery.get('allow_loopback_http', False), bool):
+        raise TransferError(f'source {sid}: discovery allow_loopback_http must be a boolean')
+    return discovery
 
 
 def load_registry(root):
@@ -571,149 +645,160 @@ def import_file(root, path, source_id=None):
     Nothing here touches the published catalog."""
     root = _root(root)
     path = Path(path)
+    raw = catalog.bounded_bytes(path)
+    try:
+        document = json.loads(raw.decode('utf-8-sig'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TransferError('import file is not valid JSON; catalog expressions and scripts are never accepted') from exc
     with LocalLock(root):
-        registry = load_registry(root)
-        raw = catalog.bounded_bytes(path)
+        return import_document(root, document, raw, source_id=source_id)
+
+
+def import_document(root, document, raw, source_id=None):
+    """Validate an already-parsed import document into pending candidates.
+
+    The caller holds LocalLock. `raw` is the exact byte payload the
+    document was parsed from (a file body or a fetched feed page); its
+    sha256 is the retrieval provenance, so feed pages and files share one
+    validation path."""
+    root = _root(root)
+    registry = load_registry(root)
+    if not isinstance(document, dict) or document.get('schema_version') != SCHEMA_VERSION:
+        raise TransferError('unsupported import schema_version')
+    sid = source_id or document.get('source_id')
+    if not isinstance(sid, str):
+        raise TransferError('import must name a source_id')
+    source = _source(registry, sid)
+    if not source['enabled']:
+        raise TransferError(f'source {sid} is disabled in the registry')
+    if source['adapter'] not in ADAPTERS:
+        raise TransferError(f'source {sid}: adapter {source["adapter"]} is not a Phase 1 local importer')
+    policy = _policy(source)
+    if len(raw) > policy['max_bytes']:
+        raise TransferError('import file exceeds the source policy byte limit')
+    records = document.get('records')
+    if not isinstance(records, list) or not records or len(records) > policy['max_records']:
+        raise TransferError('import records must be a non-empty list within the source policy limit')
+    retrieval = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    observed_at = now()
+    batch_id = 'batch-' + hashlib.sha256((retrieval + observed_at).encode()).hexdigest()[:16]
+    store = load_candidates(root)
+    published = load_published(root)
+    published_entries = {identity_key(e['identity']): e for e in published['entries']} if published else {}
+    pending_hashes = {_candidate_content_hash(c) for c in store['candidates'] if c['status'] in ('pending', 'approved', 'deferred')}
+    created, unchanged, rejected = [], 0, []
+    observations = load_observations(root)
+    observation_updates = 0
+    seen_identities = set()
+    normalized = []
+    for index, record in enumerate(records):
         try:
-            document = json.loads(raw.decode('utf-8-sig'))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise TransferError('import file is not valid JSON; catalog expressions and scripts are never accepted') from exc
-        if not isinstance(document, dict) or document.get('schema_version') != SCHEMA_VERSION:
-            raise TransferError('unsupported import schema_version')
-        sid = source_id or document.get('source_id')
-        if not isinstance(sid, str):
-            raise TransferError('import must name a source_id')
-        source = _source(registry, sid)
-        if not source['enabled']:
-            raise TransferError(f'source {sid} is disabled in the registry')
-        if source['adapter'] not in ADAPTERS:
-            raise TransferError(f'source {sid}: adapter {source["adapter"]} is not a Phase 1 local importer')
-        policy = _policy(source)
-        if len(raw) > policy['max_bytes']:
-            raise TransferError('import file exceeds the source policy byte limit')
-        records = document.get('records')
-        if not isinstance(records, list) or not records or len(records) > policy['max_records']:
-            raise TransferError('import records must be a non-empty list within the source policy limit')
-        retrieval = 'sha256:' + hashlib.sha256(raw).hexdigest()
-        observed_at = now()
-        batch_id = 'batch-' + hashlib.sha256((retrieval + observed_at).encode()).hexdigest()[:16]
-        store = load_candidates(root)
-        published = load_published(root)
-        published_entries = {identity_key(e['identity']): e for e in published['entries']} if published else {}
-        pending_hashes = {_candidate_content_hash(c) for c in store['candidates'] if c['status'] in ('pending', 'approved', 'deferred')}
-        created, unchanged, rejected = [], 0, []
-        observations = load_observations(root)
-        observation_updates = 0
-        seen_identities = set()
-        normalized = []
-        for index, record in enumerate(records):
-            try:
-                normalized.append(normalize_record(record, source, retrieval, observed_at))
-            except (TransferError, ValueError, TypeError) as exc:
-                rejected.append({'index': index, 'reason': str(exc)})
-        if not normalized:
-            reasons = '; '.join(r['reason'] for r in rejected)
-            raise TransferError(f'import contains no valid records; candidates unchanged ({reasons})')
-        # Records in one file may split one identity across entries; merge
-        # them before candidacy so an identity yields at most one candidate.
-        grouped = {}
-        for identity, fields, contributions in normalized:
-            slot = grouped.setdefault(identity_key(identity), (identity, {}, []))
-            slot[1].update(fields)
-            slot[2].extend(contributions)
-        normalized = list(grouped.values())
-        for identity, fields, contributions in normalized:
-            key = identity_key(identity)
-            seen_identities.add(key)
-            contributions, conflicts = merge_contributions(contributions)
-            existing = published_entries.get(key)
-            if existing is not None:
-                known = {c['contribution_id']: c for c in existing['contributions']}
-                # Compare against the imported truth beneath any override,
-                # not the visible value: a source adopting the override's
-                # corrected value changes the underlying truth even though
-                # the display does not move.
-                field_changes = {f: v for f, v in fields.items()
-                                 if _underlying_field(existing, f) != (True, v)}
-                changed_contributions = []
-                for contribution in contributions:
-                    prior = known.get(contribution['contribution_id'])
-                    if prior is None:
-                        changed_contributions.append(contribution)
-                        continue
-                    # An identical artifact listed by a source that is not
-                    # yet an origin is new provenance, not "unchanged": a
-                    # later tombstone from the first source must not be able
-                    # to erase a listing another source still carries.
-                    if sid not in {o['source_id'] for o in prior['origins']}:
-                        changed_contributions.append(contribution)
-                        continue
-                    differing = {field: (prior.get(field), contribution.get(field)) for field in OBSERVATION_FIELDS
-                                 if prior.get(field) != contribution.get(field)}
-                    if differing:
-                        changed_contributions.append(contribution)
-                        conflicts = conflicts + [{
-                            'shared': ['url'], 'url': contribution['url'], 'sha256': contribution['sha256'],
-                            'left': contribution['contribution_id'], 'right': contribution['contribution_id'],
-                            'detail': 'observation changed for an identical source: ' + ', '.join(
-                                f'{field} {old!r} -> {new!r}' for field, (old, new) in sorted(differing.items()))}]
-                # Identical contributions from a known origin are not a
-                # semantic change, but the observation itself is evidence:
-                # persist its freshness (bounded, reviewable) instead of
-                # dropping it, so an actively listed artifact never looks
-                # stale. The published snapshot stays immutable until the
-                # next publish applies the observation.
-                for contribution in contributions:
-                    prior = known.get(contribution['contribution_id'])
-                    if prior is None or sid not in {o['source_id'] for o in prior['origins']}:
-                        continue
-                    if any(prior.get(field) != contribution.get(field) for field in OBSERVATION_FIELDS):
-                        continue
-                    if observed_at <= prior['last_seen']:
-                        continue
-                    observed_fields = {f: v for f, v in fields.items()
-                                       if _underlying_field(existing, f) == (True, v)}
-                    if _record_observation(observations, identity, observed_fields,
-                                           contribution, sid, retrieval, observed_at):
-                        observation_updates += 1
-                if not changed_contributions and not field_changes:
-                    unchanged += 1
+            normalized.append(normalize_record(record, source, retrieval, observed_at))
+        except (TransferError, ValueError, TypeError) as exc:
+            rejected.append({'index': index, 'reason': str(exc)})
+    if not normalized:
+        reasons = '; '.join(r['reason'] for r in rejected)
+        raise TransferError(f'import contains no valid records; candidates unchanged ({reasons})')
+    # Records in one file may split one identity across entries; merge
+    # them before candidacy so an identity yields at most one candidate.
+    grouped = {}
+    for identity, fields, contributions in normalized:
+        slot = grouped.setdefault(identity_key(identity), (identity, {}, []))
+        slot[1].update(fields)
+        slot[2].extend(contributions)
+    normalized = list(grouped.values())
+    for identity, fields, contributions in normalized:
+        key = identity_key(identity)
+        seen_identities.add(key)
+        contributions, conflicts = merge_contributions(contributions)
+        existing = published_entries.get(key)
+        if existing is not None:
+            known = {c['contribution_id']: c for c in existing['contributions']}
+            # Compare against the imported truth beneath any override,
+            # not the visible value: a source adopting the override's
+            # corrected value changes the underlying truth even though
+            # the display does not move.
+            field_changes = {f: v for f, v in fields.items()
+                             if _underlying_field(existing, f) != (True, v)}
+            changed_contributions = []
+            for contribution in contributions:
+                prior = known.get(contribution['contribution_id'])
+                if prior is None:
+                    changed_contributions.append(contribution)
                     continue
-                conflicts = conflicts + find_conflicts(list(existing['contributions']) + contributions)
-            candidate = {'candidate_id': '', 'batch_id': batch_id, 'source_id': sid,
-                         'change': 'update' if existing is not None else 'addition',
-                         'identity': identity, 'fields': fields, 'contributions': contributions,
-                         'conflicts': conflicts, 'status': 'pending',
-                         'imported_at': observed_at, 'retrieval': retrieval, 'decision': None}
-            digest = _candidate_content_hash(candidate)
-            if digest in pending_hashes:
+                # An identical artifact listed by a source that is not
+                # yet an origin is new provenance, not "unchanged": a
+                # later tombstone from the first source must not be able
+                # to erase a listing another source still carries.
+                if sid not in {o['source_id'] for o in prior['origins']}:
+                    changed_contributions.append(contribution)
+                    continue
+                differing = {field: (prior.get(field), contribution.get(field)) for field in OBSERVATION_FIELDS
+                             if prior.get(field) != contribution.get(field)}
+                if differing:
+                    changed_contributions.append(contribution)
+                    conflicts = conflicts + [{
+                        'shared': ['url'], 'url': contribution['url'], 'sha256': contribution['sha256'],
+                        'left': contribution['contribution_id'], 'right': contribution['contribution_id'],
+                        'detail': 'observation changed for an identical source: ' + ', '.join(
+                            f'{field} {old!r} -> {new!r}' for field, (old, new) in sorted(differing.items()))}]
+            # Identical contributions from a known origin are not a
+            # semantic change, but the observation itself is evidence:
+            # persist its freshness (bounded, reviewable) instead of
+            # dropping it, so an actively listed artifact never looks
+            # stale. The published snapshot stays immutable until the
+            # next publish applies the observation.
+            for contribution in contributions:
+                prior = known.get(contribution['contribution_id'])
+                if prior is None or sid not in {o['source_id'] for o in prior['origins']}:
+                    continue
+                if any(prior.get(field) != contribution.get(field) for field in OBSERVATION_FIELDS):
+                    continue
+                if observed_at <= prior['last_seen']:
+                    continue
+                observed_fields = {f: v for f, v in fields.items()
+                                   if _underlying_field(existing, f) == (True, v)}
+                if _record_observation(observations, identity, observed_fields,
+                                       contribution, sid, retrieval, observed_at):
+                    observation_updates += 1
+            if not changed_contributions and not field_changes:
                 unchanged += 1
                 continue
-            candidate['candidate_id'] = 'cand-' + digest[:20]
-            pending_hashes.add(digest)
-            store['candidates'].append(candidate)
-            created.append(candidate['candidate_id'])
-        tombstones = []
-        if document.get('complete') is True:
-            pending_tombstones = {identity_key(c['identity']) for c in store['candidates']
-                                  if c['change'] == 'tombstone' and c['status'] in ('pending', 'approved', 'deferred')}
-            for key, entry in published_entries.items():
-                if key in seen_identities or key in pending_tombstones or entry.get('tombstoned'):
-                    continue
-                if any(o['source_id'] == sid for c in entry['contributions'] for o in c['origins']):
-                    candidate = {'candidate_id': '', 'batch_id': batch_id, 'source_id': sid,
-                                 'change': 'tombstone', 'identity': entry['identity'], 'fields': {},
-                                 'contributions': [], 'conflicts': [], 'status': 'pending',
-                                 'imported_at': observed_at, 'retrieval': retrieval, 'decision': None}
-                    candidate['candidate_id'] = 'cand-' + _candidate_content_hash(candidate)[:20]
-                    store['candidates'].append(candidate)
-                    tombstones.append(candidate['candidate_id'])
-        save_candidates(root, store)
-        if observation_updates:
-            save_observations(root, observations)
-        return {'batch_id': batch_id, 'source_id': sid, 'created': created,
-                'tombstones': tombstones, 'unchanged': unchanged, 'rejected': rejected,
-                'observations': observation_updates}
+            conflicts = conflicts + find_conflicts(list(existing['contributions']) + contributions)
+        candidate = {'candidate_id': '', 'batch_id': batch_id, 'source_id': sid,
+                     'change': 'update' if existing is not None else 'addition',
+                     'identity': identity, 'fields': fields, 'contributions': contributions,
+                     'conflicts': conflicts, 'status': 'pending',
+                     'imported_at': observed_at, 'retrieval': retrieval, 'decision': None}
+        digest = _candidate_content_hash(candidate)
+        if digest in pending_hashes:
+            unchanged += 1
+            continue
+        candidate['candidate_id'] = 'cand-' + digest[:20]
+        pending_hashes.add(digest)
+        store['candidates'].append(candidate)
+        created.append(candidate['candidate_id'])
+    tombstones = []
+    if document.get('complete') is True:
+        pending_tombstones = {identity_key(c['identity']) for c in store['candidates']
+                              if c['change'] == 'tombstone' and c['status'] in ('pending', 'approved', 'deferred')}
+        for key, entry in published_entries.items():
+            if key in seen_identities or key in pending_tombstones or entry.get('tombstoned'):
+                continue
+            if any(o['source_id'] == sid for c in entry['contributions'] for o in c['origins']):
+                candidate = {'candidate_id': '', 'batch_id': batch_id, 'source_id': sid,
+                             'change': 'tombstone', 'identity': entry['identity'], 'fields': {},
+                             'contributions': [], 'conflicts': [], 'status': 'pending',
+                             'imported_at': observed_at, 'retrieval': retrieval, 'decision': None}
+                candidate['candidate_id'] = 'cand-' + _candidate_content_hash(candidate)[:20]
+                store['candidates'].append(candidate)
+                tombstones.append(candidate['candidate_id'])
+    save_candidates(root, store)
+    if observation_updates:
+        save_observations(root, observations)
+    return {'batch_id': batch_id, 'source_id': sid, 'created': created,
+            'tombstones': tombstones, 'unchanged': unchanged, 'rejected': rejected,
+            'observations': observation_updates}
 
 
 def decide(root, candidate_id, decision, note=None):
@@ -1409,6 +1494,18 @@ def main(argv=None):
     commands.add_parser('publish')
     commands.add_parser('rollback')
     commands.add_parser('status')
+    discover = commands.add_parser('discover')
+    discover.add_argument('source_id')
+    discover.add_argument('--dry-run', action='store_true')
+    discover.add_argument('--resume', action='store_true')
+    discover_status = commands.add_parser('discover-status')
+    discover_status.add_argument('source_id', nargs='?')
+    discover_cancel = commands.add_parser('discover-cancel')
+    discover_cancel.add_argument('source_id')
+    enrich = commands.add_parser('enrich')
+    enrich.add_argument('file', type=Path)
+    enrich.add_argument('--source')
+    commands.add_parser('enrich-apply')
     args = parser.parse_args(argv)
     root = args.root
     try:
@@ -1452,6 +1549,21 @@ def main(argv=None):
             print(json.dumps(rollback(root), indent=2))
         elif args.command == 'status':
             print(json.dumps(status(root), indent=2))
+        elif args.command in ('discover', 'discover-status', 'discover-cancel', 'enrich', 'enrich-apply'):
+            import ps5_discovery as discovery
+            if args.command == 'discover':
+                print(json.dumps(discovery.discover(root, args.source_id,
+                                                    dry_run=args.dry_run, resume=args.resume), indent=2))
+            elif args.command == 'discover-status':
+                print(json.dumps(discovery.discover_status(root, args.source_id), indent=2))
+            elif args.command == 'discover-cancel':
+                print(json.dumps(discovery.request_cancel(root, args.source_id), indent=2))
+            elif args.command == 'enrich':
+                raw = catalog.bounded_bytes(args.file)
+                document = json.loads(raw.decode('utf-8-sig'))
+                print(json.dumps(discovery.enrich(root, document, args.source), indent=2))
+            else:
+                print(json.dumps(discovery.enrich_apply(root), indent=2))
         return 0
     except (TransferError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f'Local catalog operation stopped: {exc}', file=sys.stderr)
