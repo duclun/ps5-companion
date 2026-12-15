@@ -67,7 +67,7 @@ MANAGED = {
     'scripts/ps5_local_catalog.py': {
         'action': 'replace',
         'old': 'b638a373b2c85398c1deb2bb85617c1c6b11c424977f4aa14f6576d0ecae07a0',
-        'new': '9610d8c1ac950a7acd93b52440eca4c6f7f7ec630be4ba9fb88171ed3ae7e0f5'},
+        'new': '68e4daa4c565ff5274f9778b6f6d7d996e8b2d9a1d457508ea9518d3fc37cd7e'},
     'scripts/README.md': {
         'action': 'replace',
         'old': 'a5e40d63c271f426954fba6f13d9f704c1e8ad90770e8a9dea6d81295ff41549',
