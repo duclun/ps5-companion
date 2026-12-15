@@ -604,5 +604,107 @@ class LocalCatalogTests(unittest.TestCase):
         self.assertIn('example.test', sources.stdout)
 
 
+class CandidateInboxLimitTests(unittest.TestCase):
+    """Issue #20: one 64 MiB local-inbox contract shared by the
+    candidate reader and writer, sized on exact persisted bytes."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'local-catalog'
+        self.root.mkdir(parents=True)
+
+    def _doc(self, count, filler=0):
+        candidates = []
+        for i in range(count):
+            candidates.append({
+                'candidate_id': f'cand-{i:020d}', 'batch_id': 'batch-x',
+                'source_id': 'manual', 'change': 'new',
+                'identity': {'platform': 'ps5', 'title_id': 'PPSA00001',
+                             'region': 'EUR', 'kind': 'base'},
+                'fields': {'title': 'Synthetic', 'description': 'x' * filler},
+                'contributions': [], 'conflicts': [], 'status': 'pending',
+                'imported_at': '2026-01-01T00:00:00+00:00',
+                'retrieval': 'test', 'decision': None})
+        return {'schema_version': 1, 'candidates': candidates}
+
+    def test_real_writer_store_between_32_and_64_mib_loads(self):
+        # ~40 MiB of synthetic candidates: above the old 32 MiB read cap,
+        # below the shared 64 MiB contract. Written through the real
+        # writer, the persisted size must equal the enforced size and the
+        # store must load back intact.
+        doc = self._doc(2600, filler=14000)
+        size = local._candidates_size(doc)
+        self.assertGreater(size, 32 * 1024 * 1024)
+        self.assertLess(size, local.CANDIDATES_LIMIT)
+        local.save_candidates(self.root, doc)
+        path = self.root / 'candidates.json'
+        self.assertEqual(path.stat().st_size, size)
+        loaded = local.load_candidates(self.root)
+        self.assertEqual(len(loaded['candidates']), 2600)
+        self.assertEqual(loaded['candidates'][2599]['candidate_id'],
+                         doc['candidates'][2599]['candidate_id'])
+
+    def test_save_at_exact_limit_and_refusal_above_it(self):
+        doc = self._doc(3, filler=100)
+        size = local._candidates_size(doc)
+        with patch.object(local, 'CANDIDATES_LIMIT', size):
+            local.save_candidates(self.root, doc)  # exactly at: allowed
+        before = (self.root / 'candidates.json').read_bytes()
+        bigger = self._doc(4, filler=100)
+        with patch.object(local, 'CANDIDATES_LIMIT', size):
+            with self.assertRaisesRegex(TransferError, 'local inbox limit'):
+                local.save_candidates(self.root, bigger)
+        # Refusal happens BEFORE replacement: last-good bytes untouched.
+        self.assertEqual((self.root / 'candidates.json').read_bytes(), before)
+
+    def test_multibyte_text_counts_utf8_bytes(self):
+        doc = self._doc(2, filler=0)
+        doc['candidates'][0]['fields']['description'] = '€' * 5000
+        local.save_candidates(self.root, doc)
+        path = self.root / 'candidates.json'
+        self.assertEqual(path.stat().st_size, local._candidates_size(doc))
+        self.assertEqual(local.load_candidates(self.root)['candidates'][0]
+                         ['fields']['description'], '€' * 5000)
+
+    def test_import_overflow_preserves_last_good_inbox(self):
+        first = {'schema_version': 1, 'source_id': 'manual',
+                 'records': [record()]}
+        local.import_document(self.root, first, b'{}')
+        good = (self.root / 'candidates.json').read_bytes()
+        limit = len(good) + 10  # next import cannot fit
+        second = {'schema_version': 1, 'source_id': 'manual',
+                  'records': [record(title_id='PPSA00002',
+                                      title='Another Game',
+                                      sources=[source(url='https://example.test/other.zip',
+                                                      filename='other.zip')])]}
+        with patch.object(local, 'CANDIDATES_LIMIT', limit):
+            with self.assertRaisesRegex(TransferError, 'local inbox limit'):
+                local.import_document(self.root, second, b'{}')
+        self.assertEqual((self.root / 'candidates.json').read_bytes(), good)
+        store = local.load_candidates(self.root)
+        self.assertEqual(len(store['candidates']), 1)
+
+    def test_decision_refusal_leaves_prior_decisions_intact(self):
+        document = {'schema_version': 1, 'source_id': 'manual',
+                    'records': [record()]}
+        result = local.import_document(self.root, document, b'{}')
+        cid = result['created'][0]
+        good = (self.root / 'candidates.json').read_bytes()
+        with patch.object(local, 'CANDIDATES_LIMIT', len(good)):
+            with self.assertRaises(TransferError):
+                local.decide(self.root, cid, 'approved')
+        self.assertEqual((self.root / 'candidates.json').read_bytes(), good)
+        store = local.load_candidates(self.root)
+        self.assertEqual(store['candidates'][0]['status'], 'pending')
+
+    def test_symlinked_candidates_file_still_refused(self):
+        target = Path(self.temp.name) / 'elsewhere.json'
+        target.write_text(json.dumps({'schema_version': 1, 'candidates': []}))
+        os.symlink(target, self.root / 'candidates.json')
+        with self.assertRaises(TransferError):
+            local.load_candidates(self.root)
+
+
 if __name__ == '__main__':
     unittest.main()

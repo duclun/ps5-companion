@@ -50,6 +50,16 @@ from pragmata_transfer import TransferError, validate_url, _atomic_json
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = catalog.CACHE / 'independent'
 SCHEMA_VERSION = 1
+# Local candidate-inbox size contract (issue #20). candidates.json is a
+# LOCAL state file the discovery writer itself grows; it is not a
+# downloaded catalog response, so the transfer-oriented catalog.LIMIT
+# does not apply to it. Reader and writer share this one bound: the
+# writer refuses BEFORE replacing the file when the exact persisted
+# bytes would exceed it, so the inbox can never again outgrow its own
+# reader (observed failure: a 46,171,395-byte inbox vs the old 32 MiB
+# read cap). All other limits (transport, import, snapshot, evidence)
+# are unchanged.
+CANDIDATES_LIMIT = 64 * 1024 * 1024
 ADAPTERS = {'manual-json', 'listing-json', 'feed-json', 'enrichment-json', 'pegasus-json'}
 KINDS = {'base', 'update', 'dlc', 'bundle'}
 EVIDENCE_DIMENSIONS = ('listed', 'link_checked', 'downloaded', 'inspected', 'transferred', 'user_confirmed')
@@ -616,14 +626,33 @@ def _record_observation(document, identity, fields, contribution, source_id, ret
 
 # --------------------------------------------------------- candidate inbox
 
+def _candidates_size(document):
+    """Byte length of `document` as _atomic_json will actually persist
+    it: indented JSON, ensure_ascii=False, UTF-8, a trailing newline,
+    and text-mode newline translation on platforms whose linesep is not
+    '\\n'. The inbox bound is enforced against THIS size, never a
+    compact dumps() that would undercount."""
+    text = json.dumps(document, indent=2, ensure_ascii=False) + '\n'
+    size = len(text.encode('utf-8'))
+    if os.linesep != '\n':
+        size += text.count('\n') * (len(os.linesep.encode('utf-8')) - 1)
+    return size
+
+
 def load_candidates(root):
-    document = _load_json(_root(root) / 'candidates.json', 32 * 1024 * 1024, default={'schema_version': SCHEMA_VERSION, 'candidates': []})
+    document = _load_json(_root(root) / 'candidates.json', CANDIDATES_LIMIT, default={'schema_version': SCHEMA_VERSION, 'candidates': []})
     if not isinstance(document, dict) or document.get('schema_version') != SCHEMA_VERSION or not isinstance(document.get('candidates'), list):
         raise TransferError('unsupported candidates store')
     return document
 
 
 def save_candidates(root, document):
+    size = _candidates_size(document)
+    if size > CANDIDATES_LIMIT:
+        raise TransferError(
+            f'candidates store would persist {size} bytes, above the '
+            f'{CANDIDATES_LIMIT}-byte local inbox limit; refusing to '
+            'replace the existing candidates file')
     _atomic_json(_root(root) / 'candidates.json', document)
 
 
