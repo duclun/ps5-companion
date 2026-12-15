@@ -701,9 +701,69 @@ class CandidateInboxLimitTests(unittest.TestCase):
     def test_symlinked_candidates_file_still_refused(self):
         target = Path(self.temp.name) / 'elsewhere.json'
         target.write_text(json.dumps({'schema_version': 1, 'candidates': []}))
-        os.symlink(target, self.root / 'candidates.json')
+        try:
+            os.symlink(target, self.root / 'candidates.json')
+        except OSError as exc:
+            self.skipTest(f'symlink creation unavailable on this host: {exc}')
         with self.assertRaises(TransferError):
             local.load_candidates(self.root)
+
+    def _import_approved(self, **record_values):
+        document = {'schema_version': 1, 'source_id': 'manual',
+                    'records': [record(**record_values)]}
+        result = local.import_document(self.root, document, b'{}')
+        local.decide(self.root, result['created'][0], 'approved')
+        return result['created'][0]
+
+    def test_publish_admission_failure_preserves_publication_state(self):
+        # Issue #20 review P2: publish must preflight the prospective
+        # post-publish inbox BEFORE flipping pointers or observations.
+        self._import_approved()
+        first = local.publish(self.root)
+        self.assertTrue(first['snapshot'])
+        self.assertFalse((self.root / 'previous.json').exists())
+        second = self._import_approved(
+            title_id='PPSA00002', title='Second Game',
+            sources=[source(url='https://example.test/second.zip',
+                            filename='second.zip')])
+        watched = {}
+        for name in ('candidates.json', 'current.json', 'observations.json'):
+            path = self.root / name
+            watched[name] = path.read_bytes() if path.exists() else None
+        store = local.load_candidates(self.root)
+        exact = local._candidates_size(store)
+        with patch.object(local, 'CANDIDATES_LIMIT', exact):
+            with self.assertRaisesRegex(TransferError, 'local inbox limit'):
+                local.publish(self.root)
+        for name, before in watched.items():
+            path = self.root / name
+            after = path.read_bytes() if path.exists() else None
+            self.assertEqual(after, before, f'{name} changed on refused publish')
+        self.assertFalse((self.root / 'previous.json').exists())
+        store = local.load_candidates(self.root)
+        by_id = {c['candidate_id']: c for c in store['candidates']}
+        self.assertEqual(by_id[second]['status'], 'approved')
+        self.assertNotIn('published_snapshot', by_id[second])
+        published = local.load_published(self.root)
+        self.assertEqual(len(published['entries']), 1)
+
+    def test_publish_near_limit_succeeds(self):
+        self._import_approved()
+        local.publish(self.root)
+        second = self._import_approved(
+            title_id='PPSA00002', title='Second Game',
+            sources=[source(url='https://example.test/second.zip',
+                            filename='second.zip')])
+        store = local.load_candidates(self.root)
+        headroom = local._candidates_size(store) + 4096
+        with patch.object(local, 'CANDIDATES_LIMIT', headroom):
+            result = local.publish(self.root)
+        self.assertEqual(result['applied'], [second])
+        store = local.load_candidates(self.root)
+        by_id = {c['candidate_id']: c for c in store['candidates']}
+        self.assertEqual(by_id[second]['status'], 'published')
+        self.assertEqual(by_id[second]['published_snapshot'],
+                         result['snapshot'])
 
 
 if __name__ == '__main__':

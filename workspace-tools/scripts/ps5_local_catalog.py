@@ -646,13 +646,23 @@ def load_candidates(root):
     return document
 
 
-def save_candidates(root, document):
+def _check_candidates_admission(document):
+    """Refuse a prospective candidates document whose exact persisted
+    bytes would exceed the local inbox limit. save_candidates calls
+    this before replacing the file; publish calls it on the prospective
+    post-publish store BEFORE flipping any pointer or observation
+    state, so the admission failure cannot strand a half-applied
+    publication."""
     size = _candidates_size(document)
     if size > CANDIDATES_LIMIT:
         raise TransferError(
             f'candidates store would persist {size} bytes, above the '
             f'{CANDIDATES_LIMIT}-byte local inbox limit; refusing to '
             'replace the existing candidates file')
+
+
+def save_candidates(root, document):
+    _check_candidates_admission(document)
     _atomic_json(_root(root) / 'candidates.json', document)
 
 
@@ -1390,6 +1400,19 @@ def publish(root, *, audit=None):
         audit(canonical, blobs)
         manifest = {name: hashlib.sha256(value).hexdigest() for name, value in sorted(blobs.items())}
         key = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        # Admission preflight (issue #20 review): the post-publish
+        # candidate store grows by the status/published_snapshot fields,
+        # so verify the PROSPECTIVE store fits the local inbox limit
+        # before any durable write - snapshot staging, pointer flips and
+        # observation saves all happen after this point, and a refusal
+        # here leaves the last-good publication and inbox untouched.
+        prospective = json.loads(json.dumps(store))
+        prospective_by_id = {c['candidate_id']: c for c in prospective['candidates']}
+        for candidate in approved:
+            target = prospective_by_id[candidate['candidate_id']]
+            target['status'] = 'published'
+            target['published_snapshot'] = key
+        _check_candidates_admission(prospective)
         snapshots = root / 'snapshots'
         if snapshots.is_symlink() or snapshots.is_junction():
             raise TransferError('linked local snapshots directory refused')
