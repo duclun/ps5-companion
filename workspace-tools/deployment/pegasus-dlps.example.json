@@ -1,0 +1,39 @@
+{
+ "_comment": "DISABLED example for the first independent source (issues #9/#12). The pegasus-json adapter exists (Phase 2A + issue #12), but this registry entry stays disabled: live activation is a separate owner decision. Import policy raises the canonical caps for this source only (<=5,000 records / <=16 MiB, inside the hard caps); discovery budgets are the reviewed proposal values (2 requests including the one retry, 1 page, 300 s, 8 MiB/response, 16 MiB total, 2 s origin interval). Note: while any package/link is quarantined (today chiefly BackPort variants), tombstone-on-complete cannot infer deletions for a run - by design.",
+ "adapter": "pegasus-json",
+ "adapter_version": 1,
+ "discovery": {
+  "budgets": {
+   "max_pages": 1,
+   "max_requests": 2,
+   "max_response_bytes": 8388608,
+   "max_retries": 1,
+   "max_seconds": 300,
+   "max_total_bytes": 16777216,
+   "min_interval_seconds": 2
+  },
+  "deletion": "tombstone-on-complete",
+  "enabled": false,
+  "media_types": [
+   "application/json"
+  ],
+  "origins": [
+   {
+    "host": "pegasus-dl.dev",
+    "path_prefix": "/catalogs/dlps.json"
+   }
+  ],
+  "start_url": "https://pegasus-dl.dev/catalogs/dlps.json",
+  "version": 1
+ },
+ "enabled": false,
+ "id": "pegasus-dlps",
+ "name": "Pegasus DLPS catalog",
+ "policy": {
+  "max_bytes": 16777216,
+  "max_records": 5000,
+  "max_sources_per_record": 32,
+  "max_url_length": 8192
+ },
+ "schema_version": 1
+}

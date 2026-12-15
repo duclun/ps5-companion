@@ -1,9 +1,11 @@
 use fs2::available_space;
 use ps5_companion::{
-    extract_archive, inspect_archive_with_tool, list_sources, plan_source, plan_upload,
-    search_games, write_source_plan, ArchiveListing, CompanionError, ExtractionRequest,
-    GameArtifact, GameArtifactKind, ReleaseSource, SevenZipConfig, SourceAccess, SourceConfig,
-    UploadClient, UploadPollStatus,
+    download_entry, download_to_file, entry_intent, entry_rank_key, extract_archive,
+    group_archive_sets, inspect_archive_with_tool, intent_satisfies_base_game, list_sources,
+    plan_source, plan_upload, probe_url, search_games, write_source_plan, ArchiveListing,
+    BrowserHandoff, CompanionError, DownloadConfig, ExtractionRequest, GameArtifact,
+    GameArtifactKind, ReleaseSource, SevenZipConfig, SourceAccess, SourceConfig, UploadClient,
+    UploadPollStatus,
 };
 use std::env;
 use std::ffi::OsString;
@@ -26,6 +28,10 @@ const USAGE: &str = "Usage:
       [--catalog-repo <owner/repo>] [--catalog-ref <ref>]
   ps5-companion plan-source <title-id> --release <release-id> --out <plan.json>
       [--catalog-dir <app/data>] [--catalog-repo <owner/repo>] [--catalog-ref <ref>]
+  ps5-companion download <title-id> --out <directory>
+      [--catalog-dir <app/data>] [--catalog-repo <owner/repo>] [--catalog-ref <ref>]
+      [--list] [--max-connections <1..64>]
+  ps5-companion download --direct-url <url> --out <directory> [--max-connections <1..64>]
   ps5-companion help
   ps5-companion version";
 const SAFETY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
@@ -67,6 +73,14 @@ enum CommandLine {
         release_id: String,
         out: PathBuf,
         catalog: SourceConfig,
+    },
+    Download {
+        title_id: Option<String>,
+        direct_url: Option<String>,
+        out: PathBuf,
+        catalog: SourceConfig,
+        list: bool,
+        max_connections: Option<usize>,
     },
     Help,
     Version,
@@ -126,6 +140,21 @@ fn run() -> Result<(), CliError> {
             out,
             catalog,
         } => plan_source_command(&catalog, &title_id, &release_id, &out)?,
+        CommandLine::Download {
+            title_id,
+            direct_url,
+            out,
+            catalog,
+            list,
+            max_connections,
+        } => download_command(
+            title_id.as_deref(),
+            direct_url.as_deref(),
+            &out,
+            &catalog,
+            list,
+            max_connections,
+        )?,
     }
     Ok(())
 }
@@ -252,8 +281,142 @@ fn plan_source_command(
         .map_err(|error| CliError::Operation(format!("could not format source plan: {error}")))?;
     println!("{rendered}");
     println!("Access: {:?}", plan.access);
-    println!("Next step: a future resolver/transport workflow can act on this plan; no files were downloaded.");
+    println!("Next step: ps5-companion download {title_id} --out <directory> to fetch the ranked sources.");
     Ok(())
+}
+
+fn download_command(
+    title_id: Option<&str>,
+    direct_url: Option<&str>,
+    out: &Path,
+    catalog: &SourceConfig,
+    list: bool,
+    max_connections: Option<usize>,
+) -> Result<(), CliError> {
+    let mut config = DownloadConfig::default();
+    if let Some(max) = max_connections {
+        config.max_connections = max;
+    }
+    if let Some(url) = direct_url {
+        let probe = probe_url(&config, url).map_err(operation_error)?;
+        let size = probe
+            .total_bytes
+            .map(format_bytes_value)
+            .unwrap_or_else(|| "unknown size".to_owned());
+        println!(
+            "probe: {} — {} — {} bytes read",
+            probe.url, size, probe.probe_bytes
+        );
+        let path =
+            download_to_file(&config, url, out, probe.total_bytes).map_err(operation_error)?;
+        println!("Downloaded: {}", path.display());
+        return Ok(());
+    }
+    let title_id = title_id.expect("parser guarantees a title ID or a direct URL");
+    let sources = list_sources(catalog, title_id).map_err(operation_error)?;
+    if sources.is_empty() {
+        println!("No sources found for {title_id}.");
+        return Ok(());
+    }
+    let mut entries = group_archive_sets(sources);
+    // Stable sort by rank key; catalog order breaks ties, mirroring
+    // Overdrive's preferred-entry behavior.
+    entries.sort_by_key(entry_rank_key);
+    if list {
+        println!("Ranked entries for {title_id}:");
+        for (index, entry) in entries.iter().enumerate() {
+            println!(
+                "  {}. {} — {} ({} part(s), intent {:?}, unavailable: {})",
+                index + 1,
+                entry.provider(),
+                entry.label(),
+                entry.part_count(),
+                entry_intent(entry),
+                entry.unavailable_reason(),
+            );
+        }
+        return Ok(());
+    }
+    // Base-game contract: supplemental-only entries never satisfy a
+    // base-game request; print them as skipped instead of silently trying.
+    let mut candidates: Vec<_> = Vec::new();
+    for entry in entries {
+        let intent = entry_intent(&entry);
+        if intent_satisfies_base_game(intent) {
+            candidates.push(entry);
+        } else {
+            println!(
+                "skipping supplemental entry (intent {:?}): {} — {}",
+                intent,
+                entry.provider(),
+                entry.label()
+            );
+        }
+    }
+    if candidates.is_empty() {
+        return Err(CliError::Operation(
+            "no base-game entry available for this title".to_owned(),
+        ));
+    }
+    fs::create_dir_all(out)
+        .map_err(|error| CliError::Operation(format!("could not create output dir: {error}")))?;
+    let mut errors: Vec<String> = Vec::new();
+    let mut handoffs: Vec<BrowserHandoff> = Vec::new();
+    for entry in &candidates {
+        if !entry.unavailable_reason().is_empty() {
+            println!(
+                "skipping unavailable entry: {} — {}",
+                entry.provider(),
+                entry.unavailable_reason()
+            );
+            continue;
+        }
+        println!(
+            "trying {} — {} ({} part(s))",
+            entry.provider(),
+            entry.label(),
+            entry.part_count()
+        );
+        match download_entry(&config, entry, out) {
+            Ok(parts) => {
+                for part in parts {
+                    println!("Downloaded: {} ({} bytes)", part.path.display(), part.bytes);
+                }
+                return Ok(());
+            }
+            Err(CompanionError::BrowserCapture(handoff)) => {
+                println!(
+                    "browser capture needed for {}: {}",
+                    entry.provider(),
+                    handoff.reason
+                );
+                handoffs.push(handoff);
+            }
+            Err(error) => {
+                println!("failed: {error}");
+                errors.push(format!("{} — {error}", entry.provider()));
+            }
+        }
+    }
+    if !handoffs.is_empty() {
+        println!("\nBrowser capture required for these sources:");
+        for handoff in &handoffs {
+            println!("  provider: {}", handoff.provider);
+            println!("  page: {}", handoff.page_url);
+            println!("  reason: {}", handoff.reason);
+            println!(
+                "  rerun: ps5-companion download --direct-url <final-file-url> --out {}",
+                out.display()
+            );
+        }
+    }
+    if !errors.is_empty() {
+        println!("\nErrors:");
+        for error in &errors {
+            println!("  {error}");
+        }
+    }
+    Err(CliError::Operation("all ranked entries failed".to_owned()))
 }
 
 fn json_text(value: &serde_json::Value, key: &str) -> String {
@@ -629,10 +792,17 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
     }
     if !matches!(
         command.as_ref(),
-        "inspect" | "extract" | "plan-upload" | "upload" | "search" | "sources" | "plan-source"
+        "inspect"
+            | "extract"
+            | "plan-upload"
+            | "upload"
+            | "search"
+            | "sources"
+            | "plan-source"
+            | "download"
     ) {
         return Err(CliError::Usage(format!(
-            "unknown command `{command}`; choose inspect, extract, plan-upload, upload, search, sources, plan-source, help, or version"
+            "unknown command `{command}`; choose inspect, extract, plan-upload, upload, search, sources, plan-source, download, help, or version"
         )));
     }
 
@@ -648,6 +818,9 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
     let mut catalog_ref = None;
     let mut release_id = None;
     let mut out = None;
+    let mut direct_url = None;
+    let mut list = false;
+    let mut max_connections = None;
     let mut show_help = false;
     let mut index = 1;
     while index < args.len() {
@@ -657,7 +830,7 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
             "--catalog-dir" => {
                 if !is_source_command(&command) {
                     return Err(CliError::Usage(
-                        "--catalog-dir is only valid with search, sources, or plan-source"
+                        "--catalog-dir is only valid with search, sources, plan-source, or download"
                             .to_owned(),
                     ));
                 }
@@ -671,7 +844,7 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
             "--catalog-repo" => {
                 if !is_source_command(&command) {
                     return Err(CliError::Usage(
-                        "--catalog-repo is only valid with search, sources, or plan-source"
+                        "--catalog-repo is only valid with search, sources, plan-source, or download"
                             .to_owned(),
                     ));
                 }
@@ -685,7 +858,7 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
             "--catalog-ref" => {
                 if !is_source_command(&command) {
                     return Err(CliError::Usage(
-                        "--catalog-ref is only valid with search, sources, or plan-source"
+                        "--catalog-ref is only valid with search, sources, plan-source, or download"
                             .to_owned(),
                     ));
                 }
@@ -710,9 +883,9 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
                 release_id = Some(next_text(&args, &mut index, "--release")?);
             }
             "--out" => {
-                if command != "plan-source" {
+                if command != "plan-source" && command != "download" {
                     return Err(CliError::Usage(
-                        "--out is only valid with plan-source".to_owned(),
+                        "--out is only valid with plan-source or download".to_owned(),
                     ));
                 }
                 if out.is_some() {
@@ -721,6 +894,54 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
                     ));
                 }
                 out = Some(next_path(&args, &mut index, "--out")?);
+            }
+            "--direct-url" => {
+                if command != "download" {
+                    return Err(CliError::Usage(
+                        "--direct-url is only valid with download".to_owned(),
+                    ));
+                }
+                if direct_url.is_some() {
+                    return Err(CliError::Usage(
+                        "--direct-url may only be provided once".to_owned(),
+                    ));
+                }
+                direct_url = Some(next_text(&args, &mut index, "--direct-url")?);
+            }
+            "--list" => {
+                if command != "download" {
+                    return Err(CliError::Usage(
+                        "--list is only valid with download".to_owned(),
+                    ));
+                }
+                if list {
+                    return Err(CliError::Usage(
+                        "--list may only be provided once".to_owned(),
+                    ));
+                }
+                list = true;
+            }
+            "--max-connections" => {
+                if command != "download" {
+                    return Err(CliError::Usage(
+                        "--max-connections is only valid with download".to_owned(),
+                    ));
+                }
+                if max_connections.is_some() {
+                    return Err(CliError::Usage(
+                        "--max-connections may only be provided once".to_owned(),
+                    ));
+                }
+                let value = next_text(&args, &mut index, "--max-connections")?;
+                let parsed = value.parse::<usize>().map_err(|_| {
+                    CliError::Usage("--max-connections must be an integer from 1 to 64".to_owned())
+                })?;
+                if !(1..=64).contains(&parsed) {
+                    return Err(CliError::Usage(
+                        "--max-connections must be an integer from 1 to 64".to_owned(),
+                    ));
+                }
+                max_connections = Some(parsed);
             }
             "--title-id" => {
                 if command != "extract" || expected_title_id.is_some() {
@@ -826,7 +1047,10 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
                 if positional.is_some() {
                     let message = if command == "search" {
                         "search accepts one query argument; quote multi-word queries, for example `search \"Outer Wilds\"`"
-                    } else if command == "sources" || command == "plan-source" {
+                    } else if command == "sources"
+                        || command == "plan-source"
+                        || command == "download"
+                    {
                         "only one title ID may be provided"
                     } else {
                         "only one archive or manifest path may be provided"
@@ -841,6 +1065,43 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
 
     if show_help {
         return Ok(CommandLine::Help);
+    }
+    if command == "download" {
+        if direct_url.is_some() && positional.is_some() {
+            return Err(CliError::Usage(
+                "download accepts either a title ID or --direct-url, not both".to_owned(),
+            ));
+        }
+        if release_id.is_some() {
+            return Err(CliError::Usage(
+                "download does not accept --release".to_owned(),
+            ));
+        }
+        if direct_url.is_none() && positional.is_none() {
+            return Err(CliError::Usage(
+                "download requires a title ID as <title-id> or --direct-url <url>".to_owned(),
+            ));
+        }
+        if work_dir.is_some()
+            || seven_zip.is_some()
+            || addr.is_some()
+            || engine.is_some()
+            || timeout_seconds.is_some()
+        {
+            return Err(CliError::Usage(
+                "download accepts only catalog options, --out, --list, --direct-url, and --max-connections"
+                    .to_owned(),
+            ));
+        }
+        return Ok(CommandLine::Download {
+            title_id: positional.map(|path| path.to_string_lossy().into_owned()),
+            direct_url,
+            out: out
+                .ok_or_else(|| CliError::Usage("download requires --out <directory>".to_owned()))?,
+            catalog: build_catalog(catalog_dir, catalog_repo, catalog_ref)?,
+            list,
+            max_connections,
+        });
     }
     let positional = positional.ok_or_else(|| match command.as_ref() {
         "plan-upload" | "upload" => {
@@ -934,14 +1195,7 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
                         .to_owned(),
                 ));
             }
-            let mut catalog = SourceConfig::default();
-            catalog.catalog_dir = catalog_dir;
-            if let Some(repository) = catalog_repo {
-                catalog.repository = repository;
-            }
-            if let Some(reference) = catalog_ref {
-                catalog.reference = reference;
-            }
+            let catalog = build_catalog(catalog_dir, catalog_repo, catalog_ref)?;
             match command.as_ref() {
                 "search" => {
                     if release_id.is_some() || out.is_some() {
@@ -983,7 +1237,26 @@ fn parse_args(args: Vec<OsString>) -> Result<CommandLine, CliError> {
 }
 
 fn is_source_command(command: &str) -> bool {
-    matches!(command, "search" | "sources" | "plan-source")
+    matches!(command, "search" | "sources" | "plan-source" | "download")
+}
+
+fn build_catalog(
+    catalog_dir: Option<PathBuf>,
+    catalog_repo: Option<String>,
+    catalog_ref: Option<String>,
+) -> Result<SourceConfig, CliError> {
+    if catalog_dir.is_some() && catalog_repo.is_some() {
+        return Err(CliError::Usage(
+            "--catalog-dir and --catalog-repo are conflicting; choose one catalog source"
+                .to_owned(),
+        ));
+    }
+    let catalog = SourceConfig {
+        catalog_dir,
+        repository: catalog_repo.unwrap_or_else(|| SourceConfig::default().repository),
+        reference: catalog_ref.unwrap_or_else(|| SourceConfig::default().reference),
+    };
+    Ok(catalog)
 }
 
 fn next_text(args: &[OsString], index: &mut usize, flag: &str) -> Result<String, CliError> {

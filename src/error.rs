@@ -1,3 +1,4 @@
+use crate::download::BrowserHandoff;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -45,6 +46,10 @@ pub enum CompanionError {
     Upload(String),
     ArtifactNotFound,
     Source(String),
+    Download(String),
+    /// A source that needs the user to complete verification in a browser
+    /// and hand back the final file URL. Not a failure — a supported handoff.
+    BrowserCapture(BrowserHandoff),
     SourceTooLarge {
         kind: String,
         limit: usize,
@@ -114,6 +119,12 @@ impl fmt::Display for CompanionError {
             Self::Upload(message) => write!(f, "upload error: {message}"),
             Self::ArtifactNotFound => write!(f, "no supported PS5 game artifact was found"),
             Self::Source(message) => write!(f, "source error: {message}"),
+            Self::Download(message) => write!(f, "download error: {message}"),
+            Self::BrowserCapture(handoff) => write!(
+                f,
+                "browser capture needed: {} — open {} in a browser, complete verification, then rerun with --direct-url <final-file-url>",
+                handoff.reason, handoff.page_url
+            ),
             Self::SourceTooLarge { kind, limit } => {
                 write!(f, "{kind} metadata exceeded the {limit} byte limit")
             }

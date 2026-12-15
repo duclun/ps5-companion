@@ -221,3 +221,38 @@ fn retains_lz4_content_metadata_in_search_and_source_plans() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn source_plan_json_never_persists_archive_password() {
+    let root = fixture_root("password");
+    fs::write(
+        root.join("catalog.js"),
+        r#"var games = [{"id":"PPSA00001","title":"Synthetic","platform":"ps5"}]; var twins = [];"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("releases/PPSA00001.json"),
+        r#"[{"id":"pw","provider":"Example","format":"rar","filename":"game.rar","url":"https://example.com/game.rar","archivePassword":"fixture-secret-123"}]"#,
+    )
+    .unwrap();
+    let cfg = config(&root);
+    // The password is parsed and available in memory...
+    assert_eq!(
+        list_sources(&cfg, "PPSA00001").unwrap()[0]
+            .archive_password
+            .as_deref(),
+        Some("fixture-secret-123")
+    );
+    // ...but the written plan must contain neither the value nor the field.
+    let plan = plan_source(&cfg, "PPSA00001", "pw").unwrap();
+    let plan_path = root.join("plan.json");
+    write_source_plan(&plan_path, &plan).unwrap();
+    let written = fs::read_to_string(&plan_path).unwrap();
+    assert!(
+        !written.contains("fixture-secret-123"),
+        "plan JSON leaked the archive password: {written}"
+    );
+    assert!(!written.contains("archive_password"));
+    assert!(!written.contains("archivePassword"));
+    fs::remove_dir_all(root).unwrap();
+}

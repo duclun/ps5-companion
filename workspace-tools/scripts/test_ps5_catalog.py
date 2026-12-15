@@ -133,6 +133,44 @@ class CatalogTests(unittest.TestCase):
             (destination/'catalog.js').write_text('tampered')
             with self.assertRaisesRegex(TransferError,'changed'):catalog.build(overdrive,cache)
 
+    def test_build_adopts_published_blackbox_delta_snapshot(self):
+        import ps5_blackbox_delta as bb
+        from test_ps5_blackbox_delta import fixture, feed, metadata, FEED_HEAD
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); overdrive = root/'overdrive'; cache = root/'cache'
+            (overdrive/'releases').mkdir(parents=True)
+            (overdrive/'catalog.js').write_text('var games = [{"id":"PPSA00009","title":"Overdrive only","platform":"ps5"}]; var twins = [];')
+            (overdrive/'releases/PPSA00009.json').write_text('[]')
+            bb_data = root/'bbdata'; blobs = fixture(bb_data)
+            with patch.object(catalog, 'fetch', side_effect=metadata(blobs, feed())):
+                bb.refresh(bb_data, cache, verify=lambda stage: None)
+            with patch.object(catalog, 'fetch', side_effect=AssertionError('network')):
+                destination = catalog.build(overdrive, cache, blackbox_data=bb_data)
+            source = (destination/'catalog.js').read_text()
+            games = {g['id']: g for g in catalog.js_array(source, 'games')}
+            self.assertEqual(games['PPSA00001']['title'], 'Alpha Revised')
+            self.assertEqual(games['PPSA00001']['catalogs'], ['BlackBox'])
+            self.assertIn('PPSA00004', games)
+            self.assertNotIn('PPSA00002', games)
+            self.assertNotIn('PPSA00009', games)
+            rows = json.loads((destination/'releases/PPSA00001.json').read_text())
+            self.assertEqual(rows[0]['catalogProvenance']['store'], 'BlackBox')
+            self.assertEqual(rows[0]['catalogProvenance']['repository'], 'D3ATHLY/blackbox')
+            self.assertEqual(rows[0]['catalogProvenance']['commit'], FEED_HEAD)
+            provenance = json.loads((destination/'provenance.json').read_text())
+            self.assertEqual(provenance['stores'][0]['store'], 'BlackBox')
+
+    def test_build_falls_back_to_overdrive_without_blackbox_snapshot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); overdrive = root/'overdrive'; cache = root/'cache'
+            (overdrive/'releases').mkdir(parents=True)
+            (overdrive/'catalog.js').write_text('var games = [{"id":"PPSA00009","title":"Overdrive only","platform":"ps5"}]; var twins = [];')
+            (overdrive/'releases/PPSA00009.json').write_text('[]')
+            with patch.object(catalog, 'fetch', side_effect=AssertionError('network')):
+                destination = catalog.build(overdrive, cache, blackbox_data=root/'no-such-checkout')
+            games = catalog.js_array((destination/'catalog.js').read_text(), 'games')
+            self.assertEqual(games[0]['catalogs'], ['Overdrive'])
+
     def test_snapshot_pointer_traversal_and_tampering_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             cache=Path(temp);(cache/'orbit').mkdir()
@@ -144,6 +182,16 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(catalog.js_array(source,'games')[0]['title'],'Name\u00ae,]')
         self.assertEqual(catalog.js_array(source,'twins'),[])
         with self.assertRaises(TransferError):catalog.js_array('var games = [','games')
+
+    def test_js_parser_accepts_export_const_and_bundled_asset_bindings(self):
+        # BlackBox's generated catalog.js declares blocks with export const,
+        # and a bundled entry may name an imported asset instead of a URL.
+        source='import logo from \'../assets/logo.png\';\nexport const games = [{"id":"PPSA00001","art":{"logo": logoBinding, "hero": null}, "size": 1e5}];\nexport const twins = [];'
+        rows=catalog.js_array(source,'games')
+        self.assertEqual(rows[0]['art'],{'logo':None,'hero':None})
+        self.assertEqual(rows[0]['size'],100000.0)
+        self.assertEqual(catalog.js_array(source,'twins'),[])
+        with self.assertRaises(json.JSONDecodeError):catalog.js_array('export const games = [{unquoted: 1}];','games')
 
 
 if __name__ == '__main__': unittest.main()

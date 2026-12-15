@@ -38,3 +38,37 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-targets
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      # The catalog suites include integration tests that run the real CLI
+      # against exported snapshots; they skip cleanly when it is absent,
+      # so build it first to keep that coverage live in CI.
+      - run: cargo build --release --locked
+      - name: Python workspace-tools suites
+        working-directory: workspace-tools
+        run: python -m unittest discover -s scripts -p "test_*.py"
+      - name: Python deployment-tool suites
+        working-directory: workspace-tools/deployment
+        run: python -m unittest discover -s . -p "test_*.py"
+      # The fake-source unit tests cannot catch a stale payload pin:
+      # verify the real checkout's manifest against its bytes and run
+      # a real clean-install dry-run, which refuses on any mismatch.
+      - name: Verify snapshot manifest and clean-install dry-run
+        run: |
+          python - <<'EOF'
+          import hashlib, json
+          from pathlib import Path
+          manifest = json.loads(Path('workspace-tools/snapshot-sha256.json').read_text())
+          bad = [rel for rel, want in manifest['files'].items()
+                 if hashlib.sha256((Path('workspace-tools') / rel).read_bytes()).hexdigest() != want]
+          assert not bad, f'stale snapshot pins: {bad}'
+          print(f"manifest verified: {len(manifest['files'])} payload pins match the checkout")
+          EOF
+          python workspace-tools/deployment/deploy_phase2a.py install --target /tmp/ci-install-check --dry-run

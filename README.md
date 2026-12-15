@@ -3,8 +3,8 @@
 The working Python/PowerShell download and homebrew frontend is now included in
 [workspace-tools](workspace-tools/README.md). It contains bounded automatic
 download recovery, the full checked transfer pipeline, homebrew discovery, and
-their tests. Follow its workspace deployment layout; these are separate frontend
-commands rather than Rust-native download subcommands.
+their tests. Follow its workspace deployment layout; these frontend commands
+run alongside the Rust-native `download` subcommand described below.
 
 PS5 Companion is a Rust CLI for preparing a local extraction and transferring one reviewed game artifact through the paired PS5Upload HTTP engine. The transfer path is explicit: local verification, PS5 staging, remote size verification, and a no-overwrite publish into `/data/homebrew`.
 
@@ -34,7 +34,7 @@ ps5-companion version
 
 `search` looks up catalog titles, `sources` lists the recorded release sources for a title ID, and `plan-source` writes an immutable JSON source plan for one selected release. These commands source catalog metadata into this repository so an agent can search titles, compare source access labels, and hand a reviewed plan to a later resolver. The default catalog index is fetched from the `MyLuxy/overdrive` repository at its `main` branch; use `--catalog-ref` with a commit or tag when a repeatable snapshot matters. For offline work, pass `--catalog-dir` with a local `app/data` directory. The CLI does not execute catalog JavaScript, and catalog metadata is treated as untrusted input.
 
-Source plans record the selected source and its catalog provenance. A catalog record means that metadata exists; it does not establish that a link currently works, that a source is compatible with a console firmware, or that a user owns the title. Creating a source plan does not download files. Rust-native download resolution and transport remain planned; the working Python frontend is included under `workspace-tools`. See [docs/SOURCING.md](docs/SOURCING.md) for the sourcing workflow and an offline example.
+Source plans record the selected source and its catalog provenance. A catalog record means that metadata exists; it does not establish that a link currently works, that a source is compatible with a console firmware, or that a user owns the title. Creating a source plan does not download files. Rust-native download resolution and transport are implemented via the `download` command; the working Python frontend is included under `workspace-tools`. See [docs/SOURCING.md](docs/SOURCING.md) for the sourcing workflow and an offline example.
 
 `upload` is the explicit network command. It requires `--addr <ps5-ip>`, uses the paired PS5Upload engine at `http://127.0.0.1:19113` by default, and accepts an optional loopback HTTP engine URL. The upload core refuses non-loopback engines, credentials, proxy redirects, and existing PS5 destinations. Before reading PS5 directories or storage, it requests helper reachability/status with `GET /api/ps5/status?addr=<ps5-ip>` and requires a non-empty `version` and `ps5_kernel` with no error body. If that hello is unavailable or malformed, the command stops with a prompt to start the PS5Upload helper on the console and check the paired engine; the Connection screen also provides `Resend helper`. It does not reserve a job or enqueue a transfer until the status check passes. It then checks the PS5 engine, free space, and destination occupancy before the POST. Files are sent to `/data/downloads/ps5-companion/<job-id>`, verified there by remote kind and size, then published with `overwrite: false` into the exact `/data/homebrew` target. The command prints the engine job ID as soon as the enqueue response is received and polls until the engine succeeds or fails.
 
@@ -59,11 +59,11 @@ ps5-companion upload path/to/manifest.json --addr 192.0.2.10 --timeout-seconds 7
 
 The staging directory is owned by the job. The manifest records the archive, extraction destination, and SHA-256 checked extracted files, plus the detected artifact title when one is identified, so the result can be reviewed before a future transfer step. Extraction does not remove the source archive or any other files automatically. Keep enough free disk space for the estimate plus normal filesystem overhead; a failed preflight stops before extraction starts.
 
-Encrypted archives are rejected, parsed 7-Zip listing metadata is bounded to 32 MiB by default, and extraction failures preserve the owned staging directory and failed manifest for review. The transfer core does not hash files on the PS5; it verifies remote file kinds and sizes and relies on the locally verified manifest for SHA-256 values. Development and tests use synthetic fixtures and mock loopback engines; CI is green with 47 tests.
+Encrypted archives are rejected, parsed 7-Zip listing metadata is bounded to 32 MiB by default, and extraction failures preserve the owned staging directory and failed manifest for review. The transfer core does not hash files on the PS5; it verifies remote file kinds and sizes and relies on the locally verified manifest for SHA-256 values. Development and tests use synthetic fixtures and mock loopback engines. As of the reconciled branch (December 2026), local verification passes: `cargo fmt --check` clean, strict Clippy (`-D warnings`) clean, and 118 Rust tests passing (63 library, 19 CLI, 3 extraction, 6 sources, 27 upload). CI has not yet run on that branch, so no CI status is claimed here.
 
 ## Planned work
 
-The source catalog search, source listing, and immutable source-plan workflow are implemented. Download resolution and transport, desktop UI, cleanup using transfer receipts, ShadowMount registration, and launch verification remain planned. The current milestone accepts an existing local archive and a paired PS5Upload runtime; it does not download game data or perform cleanup automatically.
+The source catalog search, source listing, and immutable source-plan workflow are implemented, as is Rust-native download resolution and transport via the `download` command. Desktop UI, cleanup using transfer receipts, ShadowMount registration, and launch verification remain planned. The current milestone accepts an existing local archive and a paired PS5Upload runtime; it does not perform cleanup automatically.
 
 ## Build and test
 
